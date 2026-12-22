@@ -21,6 +21,7 @@ export const FAMILIES: Record<string, number> = {
   tagCircle49h12: 65535,
   tagCustom48h12: 42211,
 };
+export const DEFAULT_FAMILY = 'tag36h11';
 
 /** How many misread bits the detector can be asked to correct. */
 export const ERROR_CORRECTION_BITS = [0, 1, 2, 3];
