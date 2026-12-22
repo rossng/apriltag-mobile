@@ -32,6 +32,32 @@ export class AprilTagApp {
     ).toBeEnabled();
   }
 
+  /** Follows a link to the app with the given query, e.g. `'?ids=3,7-9'`. */
+  async openLink(query: string): Promise<void> {
+    await this.page.goto(`./${query}`);
+    await expect(this.button('Pause')).toBeEnabled();
+  }
+
+  /** Asserts the query in the address bar, e.g. `''` for none. */
+  async expectAddressQuery(query: string): Promise<void> {
+    await expect.poll(() => new URL(this.page.url()).search).toBe(query);
+  }
+
+  /** Shares a link to the search or to the collected tags. */
+  async shareLink(): Promise<void> {
+    await this.button('Share Link').click();
+  }
+
+  async expectLinkCopied(): Promise<void> {
+    await expect(this.button('Link Copied')).toBeVisible();
+    // The button can then be used again.
+    await expect(this.button('Share Link')).toBeVisible();
+  }
+
+  async expectShareable(shareable: boolean): Promise<void> {
+    await expect(this.button('Share Link')).toBeVisible({ visible: shareable });
+  }
+
   async reload(): Promise<void> {
     await this.page.reload();
     await expect(this.button('Pause')).toBeEnabled();
@@ -439,8 +465,10 @@ export class AprilTagApp {
     else await expect(alert).toHaveText(text);
   }
 
-  async expectStatus(text: string | RegExp): Promise<void> {
-    await expect(this.page.getByRole('status')).toHaveText(text);
+  async expectStatus(text: string | RegExp | null): Promise<void> {
+    const status = this.page.getByRole('status');
+    if (text === null) await expect(status).toBeHidden();
+    else await expect(status).toHaveText(text);
   }
 
   /** Asserts the entries shown in the collected-tags summary, e.g. `['0-7']`. */

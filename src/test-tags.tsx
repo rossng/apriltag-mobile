@@ -12,9 +12,10 @@ import {
   Show,
 } from 'solid-js';
 import { render } from 'solid-js/web';
-import { FAMILIES } from './detector';
+import { DEFAULT_FAMILY, FAMILIES } from './detector';
 import { TagGlyph } from './tag-glyph';
 import { idRanges, parseIdRanges } from './tag-ids';
+import { readTagLink, tagLinkQuery } from './tag-link';
 import './test-tags.css';
 
 const NAMES = Object.keys(FAMILIES);
@@ -31,14 +32,13 @@ const PADDING = 24;
 
 function TestTags() {
   const params = new URLSearchParams(location.search);
-  const [family, setFamily] = createSignal(
-    NAMES.find((name) => name === params.get('family')) ?? 'tag36h11'
-  );
+  const link = readTagLink(location.search);
+  const [family, setFamily] = createSignal(link?.family ?? DEFAULT_FAMILY);
   const [size, setSize] = createSignal(
     clamp(Number(params.get('size')) || SIZE.initial, SIZE.min, SIZE.max)
   );
   /** The IDs to show, as typed, e.g. "0-11, 20". */
-  const [idsText, setIdsText] = createSignal(params.get('ids') ?? '');
+  const [idsText, setIdsText] = createSignal(link?.ids ?? '');
   const [labels, setLabels] = createSignal(params.get('labels') !== '0');
   const [controls, setControls] = createSignal(true);
   const [fullscreen, setFullscreen] = createSignal(false);
@@ -57,13 +57,9 @@ function TestTags() {
   const labelSize = () => clamp(size() * 0.12, 10, 20);
 
   createEffect(() => {
-    const query = new URLSearchParams({
-      family: family(),
-      size: String(size()),
-      ids: idsText(),
-    });
-    if (!labels()) query.set('labels', '0');
-    history.replaceState(null, '', `?${query}`);
+    let query = `${tagLinkQuery(family(), idsText())}&size=${size()}`;
+    if (!labels()) query += '&labels=0';
+    history.replaceState(null, '', query);
   });
 
   /** How many tags of the current size fit on the screen. */

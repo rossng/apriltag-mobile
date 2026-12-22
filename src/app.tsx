@@ -12,6 +12,7 @@ import {
 } from 'solid-js';
 import {
   DEFAULT_ERROR_CORRECTION,
+  DEFAULT_FAMILY,
   detect,
   ERROR_CORRECTION_BITS,
   FAMILIES,
@@ -22,6 +23,7 @@ import {
 } from './detector';
 import { FamilyPicker } from './family-picker';
 import { idRanges, parseIdRanges } from './tag-ids';
+import { readTagLink, tagLinkQuery } from './tag-link';
 import {
   drawableImage,
   drawScene,
@@ -67,9 +69,11 @@ const EXAMPLE = { url: 'sample.jpg', family: 'tagStandard52h13' };
 
 export function App() {
   const [view, setView] = createSignal<View>({ kind: 'live' });
+  /** The tags the page was opened with a link to, rather than those saved. */
+  const link = readTagLink(location.search);
   const saved = localStorage.getItem(FAMILY_KEY) ?? '';
   const [family, setFamily] = createSignal(
-    saved in FAMILIES ? saved : 'tag36h11'
+    link?.family ?? (Object.hasOwn(FAMILIES, saved) ? saved : DEFAULT_FAMILY)
   );
   /** How many misread bits to correct in each tag. */
   const savedBits = localStorage.getItem(ERROR_CORRECTION_KEY);
@@ -104,7 +108,12 @@ export function App() {
   const [focus, setFocus] = createSignal<Point | null>(null);
   /** The IDs of tags to find, as typed, e.g. "3, 7-9". */
   const [findText, setFindText] = createSignal(
-    localStorage.getItem(FIND_KEY) ?? ''
+    link
+      ? // IDs mean nothing without their family.
+        link.family
+        ? link.ids
+        : ''
+      : (localStorage.getItem(FIND_KEY) ?? '')
   );
   const [finding, setFinding] = createSignal(findText() !== '');
   /** Detections in the still picture, or else the latest camera frame. */
@@ -114,7 +123,11 @@ export function App() {
     equals: (a, b) => a?.width === b?.width && a?.height === b?.height,
   });
   const [cameras, setCameras] = createSignal<MediaDeviceInfo[]>([]);
-  const [status, setStatus] = createSignal('');
+  const [status, setStatus] = createSignal(
+    link && !link.family
+      ? 'This link is for a tag family that the app doesn’t support.'
+      : ''
+  );
   /** Why the camera isn't running, if it failed to start. */
   const [cameraError, setCameraError] = createSignal('');
 
@@ -165,7 +178,27 @@ export function App() {
   createEffect(() => localStorage.setItem(FIND_KEY, findText()));
 
   // IDs only identify tags within one family.
-  createEffect(on(family, () => closeFind(), { defer: true }));
+  createEffect(
+    on(
+      family,
+      () => {
+        closeFind();
+        setStatus('');
+      },
+      { defer: true }
+    )
+  );
+
+  // Keep the address a link to the search. Safari limits how often it can
+  // change, so wait for a pause in typing.
+  createEffect(() => {
+    const query = findText().trim() && tagLinkQuery(family(), findText());
+    const timer = setTimeout(
+      () => history.replaceState(null, '', query || location.pathname),
+      200
+    );
+    onCleanup(() => clearTimeout(timer));
+  });
 
   // Until a still picture's tags are found, keep showing the old ones: when
   // pausing, those are the tags from the latest camera frame.
@@ -839,6 +872,9 @@ export function App() {
                   if (!findText().trim()) closeFind();
                 }}
               />
+              <Show when={sought().ranges.length}>
+                <ShareButton family={family()} ids={findText()} />
+              </Show>
               <button aria-label="Stop finding tags" onClick={closeFind}>
                 {ICONS.close()}
               </button>
@@ -869,6 +905,7 @@ export function App() {
         >
           {(ids) => (
             <Results
+              family={family()}
               ids={ids()}
               onSave={() =>
                 download(
@@ -1001,6 +1038,7 @@ export function App() {
 }
 
 function Results(props: {
+  family: string;
   ids: number[];
   onSave: () => void;
   onClose: () => void;
@@ -1022,6 +1060,11 @@ function Results(props: {
       </Show>
       <div class="actions">
         <Show when={props.ids.length}>
+          <ShareButton
+            family={props.family}
+            ids={idRanges(props.ids).join(', ')}
+            spelledOut
+          />
           <button onClick={props.onSave}>
             {ICONS.save()}
             Save Tag List
@@ -1033,6 +1076,50 @@ function Results(props: {
         </button>
       </div>
     </section>
+  );
+}
+
+/**
+ * Shares a link that opens the app ready to find the given tags. Installed as
+ * an app, there's no address bar to copy it from.
+ */
+function ShareButton(props: {
+  family: string;
+  ids: string;
+  spelledOut?: boolean;
+}) {
+  /** What came of copying the link, shown briefly in place of the label. */
+  const [outcome, setOutcome] = createSignal('');
+  const label = () => outcome() || 'Share Link';
+  let timer = 0;
+  onCleanup(() => clearTimeout(timer));
+
+  async function share() {
+    const query = tagLinkQuery(props.family, props.ids);
+    const url = new URL(query, location.href).href;
+    if (navigator.share) {
+      try {
+        return await navigator.share({ url });
+      } catch (e) {
+        // Closing the share sheet is a choice; otherwise, copy the link.
+        if ((e as DOMException).name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setOutcome('Link Copied');
+    } catch {
+      setOutcome('Couldn’t Copy Link');
+    }
+    clearTimeout(timer);
+    timer = window.setTimeout(() => setOutcome(''), 2000);
+  }
+
+  return (
+    <button aria-label={label()} title={label()} onClick={share}>
+      {outcome() === 'Link Copied' ? ICONS.done() : ICONS.share()}
+      <Show when={props.spelledOut}>{label()}</Show>
+    </button>
   );
 }
 
@@ -1081,6 +1168,31 @@ const ICONS = {
       stroke-width="2"
       stroke-linecap="round"
     />
+  )),
+  done: icon(() => (
+    <path
+      d="M5 13l4 4L19 7"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  )),
+  // Feather's share-2 (MIT licence).
+  share: icon(() => (
+    <g
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="M8.59 13.51l6.83 3.98M15.41 6.51l-6.82 3.98" />
+    </g>
   )),
   play: icon(() => <path d="M8 5v14l11-7z" />),
   save: icon(() => (

@@ -5,6 +5,17 @@ detector is the upstream [AprilRobotics/apriltag](https://github.com/AprilRoboti
 C library compiled to WebAssembly via Emscripten, driven from TypeScript /
 [Solid](https://www.solidjs.com/).
 
+## Linking to Tags
+
+A link can open the app ready to find particular tags, given their family and
+their IDs or ranges of IDs:
+
+<https://www.rossng.eu/apriltag-mobile/?family=tagStandard52h13&ids=35000,42631-42640>
+
+The address follows the search as it's edited. Share Link, beside the search
+and under collected tags, makes these links too. Without `ids`, a link just
+selects the family; without `family`, the IDs are for tag36h11.
+
 ## Local Development
 
 The whole build is driven by Nix. `apriltag-src` is fetched as a flake input
