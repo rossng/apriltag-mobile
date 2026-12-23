@@ -1,8 +1,8 @@
 // Lets the app work offline. The build fills in PRECACHE with the app's
 // files and VERSION with a hash of them (see vite.config.js), so a new
 // deployment installs a new worker and cache.
-const VERSION = "ef5f9cb4ec16";
-const PRECACHE = ["./","assets/index-B8iAklLG.js","assets/index-CJcBeXaY.js","assets/tag-link-DhdtCXiU.js","assets/detect-worker-4trn3RvA.js","assets/index-BhoPTPaQ.css","assets/index-Bz2AZV3O.css","assets/apriltag_wasm-BsB5FZ_W.js","assets/apriltag_wasm-e_xEZdY9.wasm","favicon.svg","manifest.webmanifest","sample.jpg","icons/icon-192.png","icons/icon-512.png","icons/maskable-512.png","icons/apple-touch-icon.png"];
+const VERSION = "c0cde615935e";
+const PRECACHE = ["./","assets/index-DXYP1Zgx.js","assets/index-XLCj5Z3q.js","assets/tag-link-DDXx7DE9.js","assets/detect-worker-4KiY5ipf.js","assets/index-BhoPTPaQ.css","assets/index-Bz2AZV3O.css","assets/apriltag_wasm-B1utx1KA.js","assets/apriltag_wasm-G8rNhW0B.wasm","favicon.svg","manifest.webmanifest","sample.jpg","icons/icon-192.png","icons/icon-512.png","icons/maskable-512.png","icons/apple-touch-icon.png"];
 const CACHE = `apriltag-detector-${VERSION}`;
 
 self.addEventListener('install', (event) => {
