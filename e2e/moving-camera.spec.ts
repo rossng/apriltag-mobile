@@ -54,7 +54,8 @@ async function outlineOffset(page: Page): Promise<number | null> {
       for (let x = 0; x < bitmap.width; x++) {
         const [r, g, b] = data.subarray(4 * x);
         if (r < 110 && g > 180 && b > 180) outline ??= x;
-        else if (r < 60 && g < 80 && b < 80) tag ??= x;
+        // Dark, even where the outline's glow falls on it.
+        else if (r < 60 && g < 110 && b < 110) tag ??= x;
       }
       return tag === null || outline === null ? null : Math.abs(tag - outline);
     },

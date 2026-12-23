@@ -1,4 +1,14 @@
 import type { Detection, Point } from './detector';
+import {
+  GLOW_SPREADS,
+  LABEL_HEIGHT,
+  LABEL_PADDING,
+  labelFont,
+  LINE_WIDTH,
+  MARK_RADIUS,
+  stampsFor,
+  type StampStyle,
+} from './stamps';
 
 /** A canvas for reading the pixels of pictures drawn to it. */
 export function createSurface(): CanvasRenderingContext2D {
@@ -36,10 +46,6 @@ export const LABEL_SIZES: Record<LabelSize, string> = {
 const FIXED_FONT = { small: 11, medium: 15, large: 21 };
 const AUTO_FONT = { min: 10, max: 28 };
 const FOCUSED_FONT = 18;
-
-/** A badge's size relative to its font size. */
-const BADGE_PADDING = 0.9;
-const BADGE_HEIGHT = 1.5;
 
 export interface Size {
   width: number;
@@ -110,9 +116,12 @@ export function drawScene(
     };
   });
 
+  ctx.imageSmoothingEnabled = true;
+  const stamps = stampsFor(STYLES, view.scale * cssPixel);
   for (const { detection, look, alpha } of tags) {
     ctx.globalAlpha = alpha;
-    drawOutline(ctx, detection, look, cssPixel);
+    tint(ctx, detection, look);
+    stamps.outline(ctx, detection.corners, look, cssPixel);
   }
 
   // Labels go above every outline, with the focused one on top of the rest.
@@ -120,18 +129,19 @@ export function drawScene(
   ctx.globalAlpha = 1;
   const focused = focus ? tagAt(tags, focus) : undefined;
   for (const tag of tags) {
-    if (tag !== focused) drawBadge(ctx, tag.badge, tag.look, cssPixel);
+    if (tag === focused) continue;
+    const { text, center } = tag.badge;
+    stamps.label(ctx, text, center, tag.badge, tag.look, cssPixel);
   }
   if (focused) {
     const { detection, style } = focused;
     const fontSize = Math.max(focused.badge.fontSize, FOCUSED_FONT * cssPixel);
-    drawOutline(ctx, detection, style, cssPixel, 3);
-    drawBadge(
+    drawFocusedOutline(ctx, detection, style, cssPixel);
+    drawFocusedBadge(
       ctx,
       badge(ctx, detection, fontSize, cssPixel),
       style,
-      cssPixel,
-      true
+      cssPixel
     );
   }
   ctx.restore();
@@ -178,7 +188,7 @@ export function drawableImage(image: ImageData): HTMLCanvasElement {
   return canvas;
 }
 
-type Style = typeof NORMAL;
+type Style = StampStyle & { fill: string };
 
 interface Badge {
   text: string;
@@ -188,17 +198,13 @@ interface Badge {
   height: number;
 }
 
-function font(size: number): string {
-  return `600 ${size}px ui-monospace, Menlo, Consolas, monospace`;
-}
-
 const textWidths = new Map<string, number>();
 
 /** A label's width per pixel of font size, measured once per label. */
 function textWidth(ctx: CanvasRenderingContext2D, text: string): number {
   let width = textWidths.get(text);
   if (width === undefined) {
-    ctx.font = font(100);
+    ctx.font = labelFont(100);
     width = ctx.measureText(text).width / 100;
     textWidths.set(text, width);
   }
@@ -224,7 +230,7 @@ function badge(
     fontSize = size;
   } else if (size === 'auto') {
     const room = 2 * inradius(center, corners) * 0.85;
-    const fitted = room / Math.max(width + BADGE_PADDING, BADGE_HEIGHT);
+    const fitted = room / Math.max(width + LABEL_PADDING, LABEL_HEIGHT);
     fontSize = Math.min(
       Math.max(fitted, AUTO_FONT.min * scale),
       AUTO_FONT.max * scale
@@ -237,8 +243,8 @@ function badge(
     text,
     center,
     fontSize,
-    width: (width + BADGE_PADDING) * fontSize,
-    height: BADGE_HEIGHT * fontSize,
+    width: (width + LABEL_PADDING) * fontSize,
+    height: LABEL_HEIGHT * fontSize,
   };
 }
 
@@ -284,29 +290,41 @@ function contains(polygon: Point[], { x, y }: Point): boolean {
   return true;
 }
 
-function drawOutline(
+/** Fills a tag with a faint colour, leaving its outline as the path. */
+function tint(
   ctx: CanvasRenderingContext2D,
   { corners }: Detection,
-  style: Style,
-  scale: number,
-  lineWidth = 2
+  { fill }: Style
 ): void {
-  // Tinted, glowing outline.
   ctx.beginPath();
   for (const { x, y } of corners) ctx.lineTo(x, y);
   ctx.closePath();
-  ctx.fillStyle = style.fill;
+  if (fill === 'transparent') return;
+  ctx.fillStyle = fill;
   ctx.fill();
+}
+
+// The focused tag is drawn with paths, not stamps: they're slower, but there's
+// only one.
+
+function drawFocusedOutline(
+  ctx: CanvasRenderingContext2D,
+  detection: Detection,
+  style: Style,
+  scale: number
+): void {
+  tint(ctx, detection, style);
   ctx.lineJoin = 'round';
-  glow(ctx, style, scale, lineWidth);
+  glow(ctx, style, scale, 3);
   ctx.strokeStyle = style.color;
-  ctx.lineWidth = lineWidth * scale;
+  ctx.lineWidth = 3 * scale;
   ctx.stroke();
 
   // Marks the tag's top-left corner to show its orientation.
+  const [{ x, y }] = detection.corners;
   ctx.fillStyle = style.corner;
   ctx.beginPath();
-  ctx.arc(corners[0].x, corners[0].y, 3.5 * scale, 0, 2 * Math.PI);
+  ctx.arc(x, y, MARK_RADIUS * scale, 0, 2 * Math.PI);
   ctx.fill();
 }
 
@@ -323,18 +341,17 @@ function glow(
 ): void {
   // Layers of a faint colour build up into a soft fade.
   ctx.strokeStyle = style.glow;
-  for (const spread of [14, 10, 6, 3]) {
+  for (const spread of GLOW_SPREADS) {
     ctx.lineWidth = (lineWidth + spread) * scale;
     ctx.stroke();
   }
 }
 
-function drawBadge(
+function drawFocusedBadge(
   ctx: CanvasRenderingContext2D,
   { text, center, fontSize, width, height }: Badge,
   style: Style,
-  scale: number,
-  focused = false
+  scale: number
 ): void {
   ctx.beginPath();
   ctx.roundRect(
@@ -344,24 +361,21 @@ function drawBadge(
     height,
     height / 2
   );
-  if (focused) glow(ctx, style, scale, 2);
-  ctx.fillStyle = focused ? style.color : 'rgba(6, 6, 12, 0.85)';
+  glow(ctx, style, scale, LINE_WIDTH);
+  ctx.fillStyle = style.color;
   ctx.fill();
-  ctx.strokeStyle = style.color;
-  ctx.lineWidth = Math.min(1.5 * scale, fontSize * 0.1);
-  ctx.stroke();
 
-  ctx.font = font(fontSize);
+  ctx.font = labelFont(fontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = focused ? '#06060c' : style.color;
+  ctx.fillStyle = '#06060c';
   ctx.fillText(text, center.x, center.y + fontSize * 0.05);
 }
 
 /** Tags that aren't being searched for are grey, unlit and faintly outlined. */
 const DIMMED_ALPHA = 0.5;
 
-const NORMAL = {
+const NORMAL: Style = {
   color: '#2ef2ff',
   glow: 'rgba(46, 242, 255, 0.07)',
   fill: 'rgba(46, 242, 255, 0.08)',
@@ -373,9 +387,10 @@ const DIMMED: Style = {
   fill: 'transparent',
   corner: '#9097bd',
 };
-const DUPLICATE = {
+const DUPLICATE: Style = {
   color: '#ff4d6a',
   glow: 'rgba(255, 77, 106, 0.07)',
   fill: 'rgba(255, 77, 106, 0.12)',
   corner: '#ffb547',
 };
+const STYLES = [NORMAL, DIMMED, DUPLICATE];
