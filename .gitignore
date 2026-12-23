@@ -1,9 +1,7 @@
 # Generated WASM artifacts (built by `nix run .#build`)
 public/LICENSE.apriltag
 public/NOTICE.md
-src/apriltag/apriltag_wasm.js
-src/apriltag/apriltag_wasm.wasm
-src/apriltag/apriltag_wasm.d.ts
+src/apriltag/apriltag_wasm*
 
 # Vite build output
 dist/

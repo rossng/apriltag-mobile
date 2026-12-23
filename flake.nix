@@ -26,21 +26,22 @@
 
         # Compiles the AprilRobotics/apriltag C sources together with the
         # wrapper in ./wasm/apriltag_wasm.c to `output`, a .js file with a .wasm
-        # file beside it. Unless `faster` is false, two of the library's sources
-        # are replaced by faster versions in ./wasm, which include the originals.
+        # file beside it. With `simd`, two of the library's sources are replaced
+        # by faster versions in ./wasm, which include the originals. Without it,
+        # the library is unmodified.
         compile =
           {
             output,
             environment,
-            faster ? true,
+            simd,
             flags ? "",
           }:
           let
-            replaced = if faster then "_pywrap|_quad_thresh|" else "_pywrap";
+            replaced = if simd then "_pywrap|_quad_thresh|" else "_pywrap";
           in
           ''
             export HOME=$TMPDIR
-            emcc -O3 -msimd128 \
+            emcc -O3 ${pkgs.lib.optionalString simd "-msimd128"} \
               -s MODULARIZE=1 \
               -s EXPORT_ES6 \
               -s ENVIRONMENT=${environment} \
@@ -51,11 +52,12 @@
               -o ${output} \
               $(ls ${apriltag-src}/*.c ${apriltag-src}/common/*.c | grep -v -E '/apriltag(${replaced})\.c$') \
               ${./wasm/apriltag_wasm.c} \
-              ${pkgs.lib.optionalString faster "${./wasm/detector.c} ${./wasm/quad_thresh.c}"}
+              ${pkgs.lib.optionalString simd "${./wasm/detector.c} ${./wasm/quad_thresh.c}"}
           '';
 
         # Builds the AprilTag detector to WebAssembly. Produces
-        # apriltag_wasm.{js,wasm,d.ts}.
+        # apriltag_wasm.{js,wasm,d.ts}, and apriltag_wasm_fallback.{js,wasm,d.ts}
+        # for browsers without SIMD.
         apriltagWasm = pkgs.stdenv.mkDerivation {
           pname = "apriltag-wasm";
           version = builtins.substring 0 7 apriltag-src.rev;
@@ -74,7 +76,14 @@
             ${compile {
               output = "out/apriltag_wasm.js";
               environment = "worker";
+              simd = true;
               flags = "--emit-tsd apriltag_wasm.d.ts";
+            }}
+            ${compile {
+              output = "out/apriltag_wasm_fallback.js";
+              environment = "worker";
+              simd = false;
+              flags = "--emit-tsd apriltag_wasm_fallback.d.ts";
             }}
 
             runHook postBuild
@@ -83,7 +92,7 @@
           installPhase = ''
             runHook preInstall
             mkdir -p $out
-            cp out/apriltag_wasm.js out/apriltag_wasm.wasm out/apriltag_wasm.d.ts $out/
+            cp out/apriltag_wasm{,_fallback}.{js,wasm,d.ts} $out/
 
             # BSD attribution for the binary distribution.
             install -m 644 ${apriltag-src}/LICENSE.md        $out/LICENSE.apriltag
@@ -102,11 +111,12 @@
           ${compile {
             output = "$out/upstream.mjs";
             environment = "node";
-            faster = false;
+            simd = false;
           }}
           ${compile {
             output = "$out/ours.mjs";
             environment = "node";
+            simd = true;
           }}
         '';
 
@@ -124,9 +134,7 @@
           mkdir -p public src/apriltag
           install -m 644 ${apriltagWasm}/LICENSE.apriltag                  public/LICENSE.apriltag
           install -m 644 ${apriltagWasm}/NOTICE.md                         public/NOTICE.md
-          install -m 644 ${apriltagWasm}/apriltag_wasm.js                  src/apriltag/apriltag_wasm.js
-          install -m 644 ${apriltagWasm}/apriltag_wasm.wasm                src/apriltag/apriltag_wasm.wasm
-          install -m 644 ${apriltagWasm}/apriltag_wasm.d.ts                src/apriltag/apriltag_wasm.d.ts
+          install -m 644 ${apriltagWasm}/apriltag_wasm{,_fallback}.{js,wasm,d.ts} src/apriltag/
           echo "✓ WASM artifacts and license notices installed to public/ and src/apriltag/"
         '';
       in

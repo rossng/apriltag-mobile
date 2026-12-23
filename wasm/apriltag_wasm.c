@@ -7,7 +7,9 @@
 #include <emscripten.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __wasm_simd128__
 #include <wasm_simd128.h>
+#endif
 
 #include "apriltag.h"
 #include "tag16h5.h"
@@ -113,18 +115,21 @@ EMSCRIPTEN_KEEPALIVE int atag_render(const char *name, int id) {
     return size;
 }
 
+#ifdef __wasm_simd128__
 // Converts four RGBA pixels to the sums of their red, green and blue.
 static v128_t sum_rgb(const uint8_t *rgba) {
     v128_t rgb = wasm_v128_and(wasm_v128_load(rgba), wasm_u32x4_splat(0xffffff));
     return wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(rgb));
 }
+#endif
 
 // Converts the image buffer from RGBA to greyscale, the mean of red, green and
 // blue, in place.
 static void make_grey(int pixels) {
+    int i = 0;
+#ifdef __wasm_simd128__
     // Multiplying by this, as a fraction of 32768, divides by 3 with rounding.
     const v128_t third = wasm_i16x8_splat(10923);
-    int i = 0;
     for (; i + 16 <= pixels; i += 16) {
         const uint8_t *p = image + 4 * i;
         v128_t a = wasm_i16x8_narrow_i32x4(sum_rgb(p), sum_rgb(p + 16));
@@ -133,6 +138,7 @@ static void make_grey(int pixels) {
                         wasm_u8x16_narrow_i16x8(wasm_i16x8_q15mulr_sat(a, third),
                                                 wasm_i16x8_q15mulr_sat(b, third)));
     }
+#endif
     for (; i < pixels; i++) {
         const uint8_t *p = image + 4 * i;
         image[i] = (p[0] + p[1] + p[2] + 1) / 3;
