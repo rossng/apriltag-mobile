@@ -1,19 +1,25 @@
 import type { Detection, Point } from './detector';
 
-const scratch = document
-  .createElement('canvas')
-  .getContext('2d', { willReadFrequently: true })!;
+/** A canvas for reading the pixels of pictures drawn to it. */
+export function createSurface(): CanvasRenderingContext2D {
+  return document
+    .createElement('canvas')
+    .getContext('2d', { willReadFrequently: true })!;
+}
 
-/** Reads the pixels of a video frame or image. */
+const scratch = createSurface();
+
+/** Reads the pixels of a video frame or image, leaving it on `surface`. */
 export function pixels(
   source: CanvasImageSource,
   width: number,
-  height: number
+  height: number,
+  surface = scratch
 ): ImageData {
-  scratch.canvas.width = width;
-  scratch.canvas.height = height;
-  scratch.drawImage(source, 0, 0);
-  return scratch.getImageData(0, 0, width, height);
+  surface.canvas.width = width;
+  surface.canvas.height = height;
+  surface.drawImage(source, 0, 0);
+  return surface.getImageData(0, 0, width, height);
 }
 
 /** How tag IDs are sized: fitted to each tag, or a fixed on-screen size. */

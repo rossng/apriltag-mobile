@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, tagGrid } from './support/test';
+import { test, expect, patchDetector, tagGrid } from './support/test';
 
 /** Which of the detector's builds the page downloads. */
 function trackDetectors(page: Page) {
@@ -25,11 +25,7 @@ test('uses the fast detector where SIMD is supported', async ({
 
 test('detects tags in browsers without SIMD', async ({ app, page, camera }) => {
   const loaded = trackDetectors(page);
-  await page.route(/detect-worker-[^/]*\.js$/, async (route) => {
-    const response = await route.fetch();
-    const body = `WebAssembly.validate = () => false;${await response.text()}`;
-    await route.fulfill({ response, body });
-  });
+  await patchDetector(page, 'WebAssembly.validate = () => false');
   await app.open();
   await camera.show(tagGrid([4, 5]));
   await app.expectDetectedTags([4, 5]);

@@ -1,4 +1,4 @@
-import { test as base } from '@playwright/test';
+import { test as base, type Page } from '@playwright/test';
 import { AprilTagApp, type ImageFile } from './app-driver';
 import {
   installBrowserHarness,
@@ -31,6 +31,17 @@ export interface FakeCamera {
   show(scene: Scene): Promise<void>;
   /** The zoom and torch the app has set, with `phoneControls`. */
   settings(): Promise<CameraSettings>;
+}
+
+/** Runs `script` in the detector's worker before its own code. */
+export async function patchDetector(page: Page, script: string): Promise<void> {
+  await page.route(/detect-worker-[^/]*\.js$/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      body: `${script};${await response.text()}`,
+    });
+  });
 }
 
 export const test = base.extend<Fixtures & Options>({
