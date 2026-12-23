@@ -110,7 +110,10 @@ test.describe('in browsers that don’t say if frames are rotated', () => {
       VideoFrame.prototype.copyTo = async function (buffer, options) {
         const layout = await copyTo.call(this, buffer, options);
         const { width, height } = this.visibleRect!;
-        (buffer as Uint8Array).subarray(0, width * height).reverse();
+        // Some browsers give the fake camera's frames in RGB.
+        const bytes =
+          this.format!.includes('RGB') || this.format!.includes('BGR') ? 4 : 1;
+        (buffer as Uint8Array).subarray(0, width * height * bytes).reverse();
         return layout;
       };
     });

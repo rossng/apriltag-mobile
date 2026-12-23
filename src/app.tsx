@@ -161,6 +161,8 @@ export function App() {
 
   let video!: HTMLVideoElement;
   let canvas!: HTMLCanvasElement;
+  /** Shows the frame that the outlines are from, over the video. */
+  let frameCanvas!: HTMLCanvasElement;
   let menu!: HTMLDivElement;
   let fileInput!: HTMLInputElement;
   let findInput: HTMLInputElement | undefined;
@@ -168,8 +170,11 @@ export function App() {
   let frameCallback = 0;
   /** Identifies the latest call to watchFrames(). */
   let watching: object | undefined;
-  /** When the latest camera frame arrived, until its outlines are drawn. */
-  let undrawn: number | undefined;
+  /**
+   * When the latest camera frame arrived and its tags were found, until its
+   * outlines are drawn.
+   */
+  let undrawn: { arrived: number; found: number } | undefined;
 
   const still = () => {
     const v = view();
@@ -261,14 +266,17 @@ export function App() {
   /** Whether the picture is cropped to fill the view. */
   const filled = () => cover() && view().kind !== 'image';
   const pictureSize = () => still() ?? frameSize();
-  /** The picture the detections are from, unless that's the live video. */
-  const picture = () => {
+  const stillPicture = () => {
     const image = still();
-    if (image) return drawableImage(image);
+    return image && drawableImage(image);
+  };
+  const framePicture = () => {
     // Turning a phone changes the size of the video.
-    const frame = matchedFrame();
+    const frame = still() ? undefined : matchedFrame();
     return frame?.width === frameSize()?.width ? frame?.picture : undefined;
   };
+  /** The picture the detections are from, unless that's the live video. */
+  const picture = () => stillPicture() ?? framePicture();
   /** Where the picture fits in the view, before zooming. */
   const fit = createMemo(() => {
     const size = pictureSize();
@@ -303,7 +311,8 @@ export function App() {
       box: box(),
       view: shown(),
       scene: scene(),
-      image: picture(),
+      image: stillPicture(),
+      frame: framePicture(),
     };
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => draw(drawing));
@@ -315,13 +324,16 @@ export function App() {
     view,
     scene,
     image,
+    frame,
   }: {
     box: Size;
     view?: Placement;
     scene: Scene;
-    image?: HTMLCanvasElement | VideoFrame;
+    image?: HTMLCanvasElement;
+    frame?: HTMLCanvasElement | VideoFrame;
   }) {
     const began = performance.now();
+    drawFrame(frame);
     // Draw at the screen's resolution, so labels stay sharp when zoomed in.
     const ratio = devicePixelRatio;
     const width = Math.round(box.width * ratio);
@@ -342,8 +354,27 @@ export function App() {
     if (undrawn === undefined) return;
     const now = performance.now();
     perf.time('draw', now - began);
-    perf.time('delay', now - undrawn);
+    perf.time('drawWait', began - undrawn.found);
+    perf.time('delay', now - undrawn.arrived);
     undrawn = undefined;
+  }
+
+  let drawnFrame: HTMLCanvasElement | VideoFrame | undefined;
+  /**
+   * Shows a camera frame in place of the video, or none. It's drawn at its own
+   * size and scaled by CSS, as the video is, since scaling it on a canvas the
+   * size of the screen is slow in Firefox.
+   */
+  function drawFrame(frame?: HTMLCanvasElement | VideoFrame) {
+    frameCanvas.hidden = !frame;
+    // Canvases are reused for later frames, but not for the next one.
+    if (!frame || frame === drawnFrame) return;
+    drawnFrame = frame;
+    const { width, height } = frameSize()!;
+    if (frameCanvas.width !== width || frameCanvas.height !== height) {
+      Object.assign(frameCanvas, { width, height });
+    }
+    frameCanvas.getContext('2d', { alpha: false })!.drawImage(frame, 0, 0);
   }
 
   const camera = createCameraControls();
@@ -448,7 +479,14 @@ export function App() {
           if (captureTime) perf.time('camera', start - captureTime);
           perf.time('read', readTime + found.readTime);
           perf.time('detect', found.time);
-          undrawn = start;
+          const sent = performance.timeOrigin + start + readTime;
+          const returned = performance.now();
+          perf.time('detectorWait', found.started - sent);
+          perf.time(
+            'pageWait',
+            performance.timeOrigin + returned - found.finished
+          );
+          undrawn = { arrived: start, found: returned };
           batch(() => {
             setSimd(found.simd);
             setDirectFrames(frame.direct);
@@ -886,6 +924,7 @@ export function App() {
 
       <main classList={{ cover: filled() }}>
         <video ref={video} autoplay muted playsinline />
+        <canvas ref={frameCanvas} data-testid="matched-frame" hidden />
         <canvas
           ref={canvas}
           data-testid="picture"

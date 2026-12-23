@@ -35,6 +35,9 @@ export interface Findings {
   readTime: number;
   /** How long it then took to find the tags, in ms. */
   time: number;
+  /** When it started and finished, in ms since the epoch. */
+  started: number;
+  finished: number;
   /** Whether the detector uses SIMD, or is the slower fallback. */
   simd: boolean;
 }
