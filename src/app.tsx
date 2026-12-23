@@ -8,6 +8,7 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
   type JSX,
 } from 'solid-js';
 import {
@@ -25,10 +26,7 @@ import { FamilyPicker } from './family-picker';
 import { idRanges, parseIdRanges } from './tag-ids';
 import { readTagLink, tagLinkQuery } from './tag-link';
 import {
-  createSurface,
-  currentFrame,
   drawableImage,
-  drawPicture,
   drawScene,
   fitView,
   LABEL_SIZES,
@@ -40,6 +38,7 @@ import {
   type View as Placement,
 } from './canvas';
 import { createCameraControls } from './camera';
+import { createFrameSource, type CapturedFrame } from './frames';
 import { attachGestures } from './gestures';
 import { createPerfMeter, PerfStats } from './perf-stats';
 import {
@@ -145,7 +144,12 @@ export function App() {
    * video so that outlines stay on their tags as the camera moves. Undefined
    * if detection is too slow for that, or hasn't started.
    */
-  const [matchedFrame, setMatchedFrame] = createSignal<HTMLCanvasElement>();
+  const [matchedFrame, setMatchedFrame] = createSignal<CapturedFrame>();
+  function showFrame(frame?: CapturedFrame) {
+    const previous = untrack(matchedFrame);
+    setMatchedFrame(frame);
+    previous?.release();
+  }
   const [cameras, setCameras] = createSignal<MediaDeviceInfo[]>([]);
   const [status, setStatus] = createSignal(
     link && !link.family
@@ -263,7 +267,7 @@ export function App() {
     if (image) return drawableImage(image);
     // Turning a phone changes the size of the video.
     const frame = matchedFrame();
-    return frame?.width === frameSize()?.width ? frame : undefined;
+    return frame?.width === frameSize()?.width ? frame?.picture : undefined;
   };
   /** Where the picture fits in the view, before zooming. */
   const fit = createMemo(() => {
@@ -315,7 +319,7 @@ export function App() {
     box: Size;
     view?: Placement;
     scene: Scene;
-    image?: HTMLCanvasElement;
+    image?: HTMLCanvasElement | VideoFrame;
   }) {
     const began = performance.now();
     // Draw at the screen's resolution, so labels stay sharp when zoomed in.
@@ -345,7 +349,7 @@ export function App() {
   const camera = createCameraControls();
   const live = () => view().kind === 'live' || view().kind === 'collecting';
   createEffect(() => {
-    if (!live()) setMatchedFrame(undefined);
+    if (!live()) showFrame();
   });
   /** Whether zooming zooms the camera rather than a still picture. */
   const cameraZoomable = () => live() && !!camera.range();
@@ -392,14 +396,11 @@ export function App() {
    */
   function watchFrames() {
     video.cancelVideoFrameCallback(frameCallback);
-    setMatchedFrame(undefined);
+    showFrame();
     const session = {};
     watching = session;
-    // One frame to show, while the detector works on one with another queued.
-    let surfaces: CanvasRenderingContext2D[] | undefined;
-    /** Whether to try to give the detector frames without reading them. */
-    let direct = true;
-    const detecting = new Set<CanvasRenderingContext2D>();
+    const source = createFrameSource(video);
+    let detecting = 0;
     /** The recent time from a frame arriving to finding its tags, in ms. */
     let delay = 0;
     let matching = true;
@@ -421,19 +422,13 @@ export function App() {
       const v = view();
       if (!live()) return;
       // Queueing a frame makes the picture smoother, but outlines later.
-      if (detecting.size >= (matching ? 2 : 1)) return;
+      if (detecting >= (matching ? 2 : 1)) return;
       const start = performance.now();
-      const frame = direct ? currentFrame(video) : undefined;
-      surfaces ??= Array.from({ length: 3 }, () => createSurface(!frame));
-      const surface = surfaces.find(
-        (s) => !detecting.has(s) && s.canvas !== matchedFrame()
-      )!;
-      detecting.add(surface);
+      const frame = source.capture();
       const options = detectOptions();
-      if (frame) drawPicture(surface, frame, width, height);
-      const image = frame ?? pixels(video, width, height, surface);
+      detecting++;
       const readTime = performance.now() - start;
-      detect(image, options, { transfer: true })
+      detect(frame.image, options, { transfer: true })
         .then((found) => {
           const time = Math.min(performance.now() - start, 2 * MAX_DELAY);
           delay += (time - delay) / 8;
@@ -445,7 +440,10 @@ export function App() {
             now.family !== options.family ||
             now.bits !== options.bits ||
             now.highRes !== options.highRes;
-          if (watching !== session || view() !== v || changed) return;
+          if (watching !== session || view() !== v || changed) {
+            frame.release();
+            return;
+          }
           perf.count('searched');
           if (captureTime) perf.time('camera', start - captureTime);
           perf.time('read', readTime + found.readTime);
@@ -453,20 +451,22 @@ export function App() {
           undrawn = start;
           batch(() => {
             setSimd(found.simd);
-            setDirectFrames(!!frame);
+            setDirectFrames(frame.direct);
             setDetections(found.detections);
-            setMatchedFrame(matching ? surface.canvas : undefined);
+            showFrame(matching ? frame : undefined);
           });
+          if (!matching) frame.release();
           if (v.kind === 'collecting') {
             for (const { id } of found.detections) v.seen.add(id);
             setCollected(v.seen.size);
           }
         })
         .catch((e) => {
-          if (!frame) throw e;
-          direct = false;
+          frame.release();
+          if (!frame.direct) throw e;
+          source.avoidDirect();
         })
-        .finally(() => detecting.delete(surface));
+        .finally(() => detecting--);
     };
     frameCallback = video.requestVideoFrameCallback(onFrame);
   }
