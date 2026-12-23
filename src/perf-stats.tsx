@@ -2,7 +2,15 @@ import { createSignal, For, onCleanup, onMount } from 'solid-js';
 import type { Size } from './canvas';
 
 /** What's timed, in ms, for each frame. */
-export type Stage = 'camera' | 'read' | 'detect' | 'draw' | 'delay';
+export type Stage =
+  | 'camera'
+  | 'read'
+  | 'detectorWait'
+  | 'detect'
+  | 'pageWait'
+  | 'drawWait'
+  | 'draw'
+  | 'delay';
 type Rate = 'camera' | 'searched';
 
 interface Reading {
@@ -104,7 +112,10 @@ export function PerfStats(props: {
       ['Detection rate', rate('searched')],
       ['Camera delay', time('camera')],
       ['Read frame', time('read')],
+      ['Detector wait', time('detectorWait')],
       ['Find tags', time('detect')],
+      ['Page wait', time('pageWait')],
+      ['Draw wait', time('drawWait')],
       ['Draw', time('draw')],
       ['App delay', time('delay')],
       ['Outlines', props.matched ? 'In sync' : 'Lagging'],

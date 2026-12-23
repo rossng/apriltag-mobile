@@ -140,6 +140,8 @@ async function detect(
     detections,
     readTime: read - began,
     time: performance.now() - read,
+    started: performance.timeOrigin + began,
+    finished: performance.timeOrigin + performance.now(),
     simd,
   };
 }

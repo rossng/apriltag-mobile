@@ -464,12 +464,15 @@ canvas {
   height: 100%;
 }
 
-/* The canvas lays out its picture itself; the video is fitted to match. */
-video {
+/* The canvas over the others lays out its picture itself; they're fitted to
+   match. */
+video,
+video + canvas {
   object-fit: contain;
 }
 
-main.cover video {
+main.cover video,
+main.cover video + canvas {
   object-fit: cover;
 }
 

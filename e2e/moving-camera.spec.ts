@@ -78,16 +78,6 @@ test('outlines stay on tags while the camera moves', async ({
   expect(Math.max(...offsets.map((o) => o ?? 0))).toBeLessThanOrEqual(4);
 });
 
-/** Whether the picture is drawn with the outlines, hiding the live video. */
-function videoHidden(page: Page): Promise<boolean> {
-  return page.getByTestId('picture').evaluate((canvas: HTMLCanvasElement) => {
-    const { width, height } = canvas;
-    const ctx = canvas.getContext('2d')!;
-    // Clear of the tag in the middle.
-    return ctx.getImageData(width / 2, height / 8, 1, 1).data[3] === 255;
-  });
-}
-
 test('shows the camera live if detection is slow', async ({
   app,
   page,
@@ -106,9 +96,9 @@ test('shows the camera live if detection is slow', async ({
   await app.open();
   await camera.show(tagAt(0));
   await app.expectDetectedTags([TAG.id]);
-  await expect.poll(() => videoHidden(page)).toBe(false);
+  await expect(page.getByTestId('matched-frame')).toBeHidden();
 
   // The picture and outlines match again once detection speeds up.
   await page.workers()[0].evaluate('self.detectorDelay = 0');
-  await expect.poll(() => videoHidden(page)).toBe(true);
+  await expect(page.getByTestId('matched-frame')).toBeVisible();
 });
