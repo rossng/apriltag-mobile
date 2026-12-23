@@ -39,6 +39,7 @@ import {
 } from './canvas';
 import { createCameraControls } from './camera';
 import { attachGestures } from './gestures';
+import { createPerfMeter, PerfStats } from './perf-stats';
 import {
   MAX_ZOOM,
   NO_ZOOM,
@@ -66,6 +67,7 @@ const FILL_SCREEN_KEY = 'fillScreen';
 const ERROR_CORRECTION_KEY = 'errorCorrection';
 const HIGH_RES_KEY = 'highResolution';
 const FIND_KEY = 'findTags';
+const PERF_STATS_KEY = 'performanceStats';
 /**
  * The longest delay, in ms, that the camera's picture can have for its
  * outlines to match. Beyond it, the video is shown live and outlines lag.
@@ -106,6 +108,12 @@ export function App() {
   const [cover, setCover] = createSignal(
     localStorage.getItem(FILL_SCREEN_KEY) !== 'false'
   );
+  const [showPerf, setShowPerf] = createSignal(
+    localStorage.getItem(PERF_STATS_KEY) === 'true'
+  );
+  const perf = createPerfMeter();
+  /** Whether the detector uses SIMD, once it has found out. */
+  const [simd, setSimd] = createSignal<boolean>();
   const savedSize = localStorage.getItem(LABEL_SIZE_KEY) ?? '';
   const [labelSize, setLabelSize] = createSignal<LabelSize>(
     savedSize in LABEL_SIZES ? (savedSize as LabelSize) : 'auto'
@@ -152,6 +160,8 @@ export function App() {
   let frameCallback = 0;
   /** Identifies the latest call to watchFrames(). */
   let watching: object | undefined;
+  /** When the latest camera frame arrived, until its outlines are drawn. */
+  let undrawn: number | undefined;
 
   const still = () => {
     const v = view();
@@ -190,6 +200,14 @@ export function App() {
   );
   createEffect(() => localStorage.setItem(HIGH_RES_KEY, String(highRes())));
   createEffect(() => localStorage.setItem(FIND_KEY, findText()));
+  createEffect(() => localStorage.setItem(PERF_STATS_KEY, String(showPerf())));
+
+  // Timings are only comparable for one kind of picture and settings.
+  createEffect(() => {
+    view();
+    detectOptions();
+    perf.reset();
+  });
 
   // IDs only identify tags within one family.
   createEffect(
@@ -221,9 +239,12 @@ export function App() {
     if (!image) return;
     let current = true;
     onCleanup(() => (current = false));
-    detect(image, detectOptions()).then(
-      (found) => current && setDetections(found)
-    );
+    detect(image, detectOptions()).then((found) => {
+      if (!current) return;
+      perf.time('detect', found.time);
+      setSimd(found.simd);
+      setDetections(found.detections);
+    });
   });
 
   /** The camera view's size in CSS pixels. */
@@ -292,6 +313,7 @@ export function App() {
     scene: Scene;
     image?: HTMLCanvasElement;
   }) {
+    const began = performance.now();
     // Draw at the screen's resolution, so labels stay sharp when zoomed in.
     const ratio = devicePixelRatio;
     const width = Math.round(box.width * ratio);
@@ -309,6 +331,11 @@ export function App() {
       1 / view.scale,
       image
     );
+    if (undrawn === undefined) return;
+    const now = performance.now();
+    perf.time('draw', now - began);
+    perf.time('delay', now - undrawn);
+    undrawn = undefined;
   }
 
   const camera = createCameraControls();
@@ -370,8 +397,15 @@ export function App() {
     /** The recent time from a frame arriving to finding its tags, in ms. */
     let delay = 0;
     let matching = true;
+    let presented: number | undefined;
 
-    const onFrame = () => {
+    const onFrame: VideoFrameRequestCallback = (_, { presentedFrames }) => {
+      // Counts frames that this missed, too.
+      perf.count(
+        'camera',
+        presentedFrames - (presented ?? presentedFrames - 1)
+      );
+      presented = presentedFrames;
       frameCallback = video.requestVideoFrameCallback(onFrame);
       const { videoWidth: width, videoHeight: height } = video;
       setFrameSize({ width, height });
@@ -385,7 +419,9 @@ export function App() {
       detecting.add(surface);
       const options = detectOptions();
       const start = performance.now();
-      detect(pixels(video, width, height, surface), options, { transfer: true })
+      const image = pixels(video, width, height, surface);
+      const readTime = performance.now() - start;
+      detect(image, options, { transfer: true })
         .then((found) => {
           const time = Math.min(performance.now() - start, 2 * MAX_DELAY);
           delay += (time - delay) / 8;
@@ -398,12 +434,17 @@ export function App() {
             now.bits !== options.bits ||
             now.highRes !== options.highRes;
           if (watching !== session || view() !== v || changed) return;
+          perf.count('searched');
+          perf.time('read', readTime);
+          perf.time('detect', found.time);
+          undrawn = start;
           batch(() => {
-            setDetections(found);
+            setSimd(found.simd);
+            setDetections(found.detections);
             setMatchedFrame(matching ? surface.canvas : undefined);
           });
           if (v.kind === 'collecting') {
-            for (const { id } of found) v.seen.add(id);
+            for (const { id } of found.detections) v.seen.add(id);
             setCollected(v.seen.size);
           }
         })
@@ -898,6 +939,17 @@ export function App() {
             </Show>
           </div>
         </Show>
+        <Show when={showPerf() && !results() && pictureSize()}>
+          {(size) => (
+            <PerfStats
+              meter={perf}
+              size={size()}
+              live={live()}
+              matched={!!matchedFrame()}
+              simd={simd()}
+            />
+          )}
+        </Show>
         <div class="notices">
           <Show when={finding() && !results()}>
             <div class="find" role="search">
@@ -1054,6 +1106,18 @@ export function App() {
               role="switch"
               checked={detectDuplicates()}
               onChange={(e) => setDetectDuplicates(e.currentTarget.checked)}
+            />
+          </label>
+          <label class="option">
+            <span>
+              Performance Stats
+              <small>Show the frame rate and detection times</small>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={showPerf()}
+              onChange={(e) => setShowPerf(e.currentTarget.checked)}
             />
           </label>
           <fieldset>

@@ -10,6 +10,15 @@ export interface Detection {
   corners: Point[];
 }
 
+/** What was found in an image. */
+export interface Findings {
+  detections: Detection[];
+  /** How long the detector took, in ms, not counting any wait for it. */
+  time: number;
+  /** Whether the detector uses SIMD, or is the slower fallback. */
+  simd: boolean;
+}
+
 /** Supported tag families and how many tags each contains. */
 export const FAMILIES: Record<string, number> = {
   tag36h11: 587,
@@ -56,7 +65,7 @@ export type DetectorRequest =
 export type DetectorMessage = DetectorRequest & { id: number };
 
 export type DetectorResponse = { id: number } & (
-  { result: Detection[] | TagPattern } | { error: string }
+  { result: Findings | TagPattern } | { error: string }
 );
 
 // The detector runs in a worker so that slow frames don't hold up the page.
@@ -108,7 +117,7 @@ export function detect(
   image: ImageData,
   { family, bits, highRes }: DetectOptions,
   { transfer = false } = {}
-): Promise<Detection[]> {
+): Promise<Findings> {
   return request(
     { kind: 'detect', image, family, bits, quadDecimate: highRes ? 1 : 2 },
     transfer ? [image.data.buffer] : []

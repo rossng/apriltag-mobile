@@ -534,6 +534,32 @@ canvas.still {
   background: #000;
 }
 
+.perf-stats {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  padding: 8px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  background: var(--surface-glass);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  /* Gestures go through to the picture. */
+  pointer-events: none;
+}
+
+.perf-stats div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.perf-stats dt {
+  color: var(--text-dim);
+}
+
 .notices {
   position: absolute;
   top: 16px;

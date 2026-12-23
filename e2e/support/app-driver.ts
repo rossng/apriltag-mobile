@@ -360,6 +360,31 @@ export class AprilTagApp {
     await this.page.keyboard.press('Escape');
   }
 
+  async setPerfStats(enabled: boolean): Promise<void> {
+    await this.button('View options').click();
+    await this.viewOptions()
+      .getByRole('switch', { name: /^Performance Stats/ })
+      .setChecked(enabled);
+    await this.page.keyboard.press('Escape');
+    await expect(this.viewOptions()).toBeHidden();
+  }
+
+  async expectPerfStats(shown: boolean): Promise<void> {
+    await expect(this.perfStats()).toBeVisible({ visible: shown });
+  }
+
+  /** Asserts one of the performance stats, by its name. */
+  async expectPerfStat(name: string, value: RegExp): Promise<void> {
+    const row = this.perfStats()
+      .locator('div')
+      .filter({ has: this.page.getByText(name, { exact: true }) });
+    await expect(row.getByRole('definition')).toHaveText(value);
+  }
+
+  private perfStats() {
+    return this.page.getByRole('region', { name: 'Performance stats' });
+  }
+
   private fillScreen() {
     return this.viewOptions().getByRole('switch', { name: /^Fill Screen/ });
   }
