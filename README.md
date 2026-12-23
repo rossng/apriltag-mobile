@@ -52,9 +52,9 @@ nix run .#compare
 
 To update the apriltag library:
 
-1. Look for changes to `apriltag_quad_thresh.c` upstream since the commit pinned
-   in `flake.nix`, and carry any that matter over to `wasm/quad_thresh.c`, which
-   replaces it.
+1. Look for changes to `apriltag_quad_thresh.c`, and to `refine_edges()` in
+   `apriltag.c`, upstream since the commit pinned in `flake.nix`. Carry any that
+   matter over to `wasm/quad_thresh.c` and `wasm/detector.c`, which replace them.
 2. Change the commit in `flake.nix`, and run `nix flake lock`.
 3. Run `nix run .#compare`, then `nix run .#build` and the tests.
 
