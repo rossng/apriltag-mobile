@@ -21,7 +21,8 @@ selects the family; without `family`, the IDs are for tag36h11.
 The whole build is driven by Nix. `apriltag-src` is fetched as a flake input
 (pinned in `flake.nix`) and compiled to WASM alongside the small wrapper in
 `wasm/apriltag_wasm.c`. The slowest parts of the library are replaced by faster
-SIMD versions in `wasm/quad_thresh.c` and `wasm/detector.c`.
+SIMD versions in `wasm/quad_thresh.c` and `wasm/detector.c`. Browsers without
+SIMD load a second build, `apriltag_wasm_fallback`, of the unmodified library.
 
 ```bash
 git clone https://github.com/rossng/apriltag-mobile.git

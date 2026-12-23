@@ -23,7 +23,10 @@ function serviceWorker() {
     name: 'service-worker',
     apply: 'build',
     generateBundle(_, bundle) {
-      const files = ['./', ...Object.keys(bundle), ...OFFLINE_PUBLIC_FILES];
+      // Few browsers need the fallback detector, so rather than all of them
+      // downloading it, those that do cache it when they next load it.
+      const built = Object.keys(bundle).filter((f) => !f.includes('fallback'));
+      const files = ['./', ...built, ...OFFLINE_PUBLIC_FILES];
       const version = createHash('sha256')
         .update(files.join('\n'))
         .digest('hex')
