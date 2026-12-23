@@ -2,7 +2,7 @@ import { createSignal, For, onCleanup, onMount } from 'solid-js';
 import type { Size } from './canvas';
 
 /** What's timed, in ms, for each frame. */
-export type Stage = 'read' | 'detect' | 'draw' | 'delay';
+export type Stage = 'camera' | 'read' | 'detect' | 'draw' | 'delay';
 type Rate = 'camera' | 'searched';
 
 interface Reading {
@@ -69,6 +69,8 @@ export function PerfStats(props: {
   live: boolean;
   /** Whether outlines are shown with the frame that they're from. */
   matched: boolean;
+  /** Whether the detector gets the camera's frames without a canvas. */
+  direct: boolean;
   /** Whether the detector uses SIMD, once it has loaded. */
   simd?: boolean;
 }) {
@@ -100,11 +102,13 @@ export function PerfStats(props: {
       ['Camera', size],
       ['Camera rate', rate('camera')],
       ['Detection rate', rate('searched')],
+      ['Camera delay', time('camera')],
       ['Read frame', time('read')],
       ['Find tags', time('detect')],
       ['Draw', time('draw')],
-      ['Total delay', time('delay')],
+      ['App delay', time('delay')],
       ['Outlines', props.matched ? 'In sync' : 'Lagging'],
+      ['Frames', props.direct ? 'Direct' : 'Via canvas'],
       detector,
     ];
   };

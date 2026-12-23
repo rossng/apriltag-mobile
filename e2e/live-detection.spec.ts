@@ -17,6 +17,21 @@ test('detects tags from the camera and freezes them when paused', async ({
   await app.expectDetectedTags([3]);
 });
 
+test('detects tags in browsers without direct access to frames', async ({
+  app,
+  camera,
+  page,
+}) => {
+  await page.addInitScript(() => {
+    delete (window as { VideoFrame?: unknown }).VideoFrame;
+  });
+  await app.open();
+  await app.setPerfStats(true);
+  await app.expectPerfStat('Frames', /^Via canvas$/);
+  await camera.show(tagGrid([1, 2]));
+  await app.expectDetectedTags([1, 2]);
+});
+
 test('collect mode accumulates tags seen across frames', async ({
   app,
   camera,
