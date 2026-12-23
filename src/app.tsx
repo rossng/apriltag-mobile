@@ -26,7 +26,9 @@ import { idRanges, parseIdRanges } from './tag-ids';
 import { readTagLink, tagLinkQuery } from './tag-link';
 import {
   createSurface,
+  currentFrame,
   drawableImage,
+  drawPicture,
   drawScene,
   fitView,
   LABEL_SIZES,
@@ -114,6 +116,8 @@ export function App() {
   const perf = createPerfMeter();
   /** Whether the detector uses SIMD, once it has found out. */
   const [simd, setSimd] = createSignal<boolean>();
+  /** Whether the detector gets the camera's frames without a canvas. */
+  const [directFrames, setDirectFrames] = createSignal(false);
   const savedSize = localStorage.getItem(LABEL_SIZE_KEY) ?? '';
   const [labelSize, setLabelSize] = createSignal<LabelSize>(
     savedSize in LABEL_SIZES ? (savedSize as LabelSize) : 'auto'
@@ -392,14 +396,19 @@ export function App() {
     const session = {};
     watching = session;
     // One frame to show, while the detector works on one with another queued.
-    const surfaces = Array.from({ length: 3 }, createSurface);
+    let surfaces: CanvasRenderingContext2D[] | undefined;
+    /** Whether to try to give the detector frames without reading them. */
+    let direct = true;
     const detecting = new Set<CanvasRenderingContext2D>();
     /** The recent time from a frame arriving to finding its tags, in ms. */
     let delay = 0;
     let matching = true;
     let presented: number | undefined;
 
-    const onFrame: VideoFrameRequestCallback = (_, { presentedFrames }) => {
+    const onFrame: VideoFrameRequestCallback = (
+      _,
+      { presentedFrames, captureTime }
+    ) => {
       // Counts frames that this missed, too.
       perf.count(
         'camera',
@@ -413,13 +422,16 @@ export function App() {
       if (!live()) return;
       // Queueing a frame makes the picture smoother, but outlines later.
       if (detecting.size >= (matching ? 2 : 1)) return;
+      const start = performance.now();
+      const frame = direct ? currentFrame(video) : undefined;
+      surfaces ??= Array.from({ length: 3 }, () => createSurface(!frame));
       const surface = surfaces.find(
         (s) => !detecting.has(s) && s.canvas !== matchedFrame()
       )!;
       detecting.add(surface);
       const options = detectOptions();
-      const start = performance.now();
-      const image = pixels(video, width, height, surface);
+      if (frame) drawPicture(surface, frame, width, height);
+      const image = frame ?? pixels(video, width, height, surface);
       const readTime = performance.now() - start;
       detect(image, options, { transfer: true })
         .then((found) => {
@@ -435,11 +447,13 @@ export function App() {
             now.highRes !== options.highRes;
           if (watching !== session || view() !== v || changed) return;
           perf.count('searched');
-          perf.time('read', readTime);
+          if (captureTime) perf.time('camera', start - captureTime);
+          perf.time('read', readTime + found.readTime);
           perf.time('detect', found.time);
           undrawn = start;
           batch(() => {
             setSimd(found.simd);
+            setDirectFrames(!!frame);
             setDetections(found.detections);
             setMatchedFrame(matching ? surface.canvas : undefined);
           });
@@ -447,6 +461,10 @@ export function App() {
             for (const { id } of found.detections) v.seen.add(id);
             setCollected(v.seen.size);
           }
+        })
+        .catch((e) => {
+          if (!frame) throw e;
+          direct = false;
         })
         .finally(() => detecting.delete(surface));
     };
@@ -946,6 +964,7 @@ export function App() {
               size={size()}
               live={live()}
               matched={!!matchedFrame()}
+              direct={directFrames()}
               simd={simd()}
             />
           )}

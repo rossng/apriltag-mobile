@@ -12,11 +12,12 @@ test('shows how fast tags are found, if asked to', async ({ app, camera }) => {
   await app.expectPerfStat('Camera', /^1280×720$/);
   await app.expectPerfStat('Camera rate', RATE);
   await app.expectPerfStat('Detection rate', RATE);
-  await app.expectPerfStat('Read frame', TIME);
+  await app.expectPerfStat('Read frame', /^\d+\.\d ms$/);
   await app.expectPerfStat('Find tags', TIME);
   await app.expectPerfStat('Draw', /^\d+\.\d ms$/);
-  await app.expectPerfStat('Total delay', TIME);
+  await app.expectPerfStat('App delay', TIME);
   await app.expectPerfStat('Outlines', /^In sync$/);
+  await app.expectPerfStat('Frames', /^Direct$/);
   await app.expectPerfStat('Detector', /^SIMD$/);
 
   await app.reload();

@@ -125,7 +125,8 @@ static v128_t sum_rgb(const uint8_t *rgba) {
 
 // Converts the image buffer from RGBA to greyscale, the mean of red, green and
 // blue, in place.
-static void make_grey(int pixels) {
+EMSCRIPTEN_KEEPALIVE void atag_make_grey(int width, int height) {
+    int pixels = width * height;
     int i = 0;
 #ifdef __wasm_simd128__
     // Multiplying by this, as a fraction of 32768, divides by 3 with rounding.
@@ -145,13 +146,11 @@ static void make_grey(int pixels) {
     }
 }
 
-// Detects tags in the image buffer, overwriting it with its greyscale
-// version. Quads are found in an image downsampled by quad_decimate, which is
+// Detects tags in the image buffer, which must be greyscale, one byte per
+// pixel. Quads are found in an image downsampled by quad_decimate, which is
 // faster but misses smaller tags. Returns the number of detections written to
 // atag_results().
 EMSCRIPTEN_KEEPALIVE int atag_detect(int width, int height, float quad_decimate) {
-    make_grey(width * height);
-
     detector->quad_decimate = quad_decimate;
     image_u8_t grey = {.width = width, .height = height, .stride = width, .buf = image};
     zarray_t *detections = apriltag_detector_detect(detector, &grey);

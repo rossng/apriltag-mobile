@@ -170,6 +170,7 @@ function detect(wasm, { width, height, rgba }, family, bits, decimate) {
   const image = wasm._atag_image(width, height);
   wasm.HEAPU8.set(rgba, image);
   const began = performance.now();
+  wasm._atag_make_grey(width, height);
   const count = wasm._atag_detect(width, height, decimate);
   const time = performance.now() - began;
   const start = wasm._atag_results() / Float64Array.BYTES_PER_ELEMENT;

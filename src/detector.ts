@@ -10,10 +10,23 @@ export interface Detection {
   corners: Point[];
 }
 
+/**
+ * Video formats that begin with the picture's brightness, one byte per pixel,
+ * which is all that the detector needs.
+ */
+export const GREY_FORMATS: readonly (string | null)[] = [
+  'NV12',
+  'I420',
+  'I422',
+  'I444',
+];
+
 /** What was found in an image. */
 export interface Findings {
   detections: Detection[];
-  /** How long the detector took, in ms, not counting any wait for it. */
+  /** How long the detector spent reading the image's pixels, in ms. */
+  readTime: number;
+  /** How long it then took to find the tags, in ms. */
   time: number;
   /** Whether the detector uses SIMD, or is the slower fallback. */
   simd: boolean;
@@ -54,7 +67,8 @@ export interface TagPattern {
 export type DetectorRequest =
   | {
       kind: 'detect';
-      image: ImageData;
+      /** A video frame must be in one of `GREY_FORMATS`. */
+      image: ImageData | VideoFrame;
       family: string;
       bits: number;
       quadDecimate: number;
@@ -111,16 +125,17 @@ export interface DetectOptions {
 
 /**
  * Detects tags in an image. With `transfer`, the image's pixels move to the
- * worker rather than being copied, which leaves `image` empty.
+ * worker rather than being copied, which leaves `image` empty. Video frames
+ * always do, and are closed once they've been read.
  */
 export function detect(
-  image: ImageData,
+  image: ImageData | VideoFrame,
   { family, bits, highRes }: DetectOptions,
   { transfer = false } = {}
 ): Promise<Findings> {
   return request(
     { kind: 'detect', image, family, bits, quadDecimate: highRes ? 1 : 2 },
-    transfer ? [image.data.buffer] : []
+    'data' in image ? (transfer ? [image.data.buffer] : []) : [image]
   );
 }
 

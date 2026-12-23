@@ -119,7 +119,8 @@ export function installBrowserHarness({ tagImages, camera }: HarnessOptions) {
   const cameraCanvas = document.createElement('canvas');
   cameraCanvas.width = camera.width;
   cameraCanvas.height = camera.height;
-  const cameraCtx = cameraCanvas.getContext('2d')!;
+  // Being opaque makes its frames the same format as a real camera's.
+  const cameraCtx = cameraCanvas.getContext('2d', { alpha: false })!;
   let currentScene: Scene | null = null;
   let currentFrame: HTMLCanvasElement | null = null;
 
