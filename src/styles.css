@@ -420,37 +420,48 @@ input[role='switch']:checked {
 
 /* Camera view */
 
+/*
+ * Effects on the camera's picture are redone for each of its frames, so have to
+ * be cheap. Clipping it to rounded corners, or putting a filter or
+ * backdrop-filter over it, can halve how often Firefox refreshes the screen.
+ */
 main {
   position: relative;
   flex: 1;
   margin: 0 max(8px, env(safe-area-inset-right)) 0
     max(8px, env(safe-area-inset-left));
-  overflow: hidden;
+  min-height: 0;
   background: #000;
   border-radius: var(--radius);
   box-shadow: 0 0 0 1px var(--line);
 }
 
+/* Rounds the corners by covering them, rather than clipping what's inside. */
+main::before {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  content: '';
+  --corner: transparent calc(var(--radius) - 0.5px), var(--bg) var(--radius);
+  background:
+    radial-gradient(circle at 100% 100%, var(--corner)) top left,
+    radial-gradient(circle at 0 100%, var(--corner)) top right,
+    radial-gradient(circle at 100% 0, var(--corner)) bottom left,
+    radial-gradient(circle at 0 0, var(--corner)) bottom right;
+  background-repeat: no-repeat;
+  background-size: var(--radius) var(--radius);
+}
+
 /* Viewfinder corner brackets. */
 main::after {
-  content: '';
   position: absolute;
-  inset: 10px;
+  inset: 0;
   pointer-events: none;
-  --c: rgba(46, 242, 255, 0.7);
-  --l: 22px;
-  --w: 2px;
-  background:
-    linear-gradient(var(--c), var(--c)) top left / var(--l) var(--w),
-    linear-gradient(var(--c), var(--c)) top left / var(--w) var(--l),
-    linear-gradient(var(--c), var(--c)) top right / var(--l) var(--w),
-    linear-gradient(var(--c), var(--c)) top right / var(--w) var(--l),
-    linear-gradient(var(--c), var(--c)) bottom left / var(--l) var(--w),
-    linear-gradient(var(--c), var(--c)) bottom left / var(--w) var(--l),
-    linear-gradient(var(--c), var(--c)) bottom right / var(--l) var(--w),
-    linear-gradient(var(--c), var(--c)) bottom right / var(--w) var(--l);
-  background-repeat: no-repeat;
-  filter: drop-shadow(0 0 4px rgba(46, 242, 255, 0.8));
+  content: '';
+  border: 40px solid transparent;
+  border-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' fill='none' stroke='%232ef2ff' stroke-opacity='.7' stroke-width='2'%3E%3Cfilter id='g' x='0' y='0' width='120' height='120' filterUnits='userSpaceOnUse'%3E%3CfeDropShadow dx='0' dy='0' stdDeviation='4' flood-color='%232ef2ff' flood-opacity='.8'/%3E%3C/filter%3E%3Cpath filter='url(%23g)' d='M11 32V11h21M88 11h21v21M109 88v21H88M32 109H11V88'/%3E%3C/svg%3E")
+    40;
 }
 
 main:has(.results)::after {
@@ -582,7 +593,6 @@ canvas.still {
   width: min(34rem, 100%);
   padding: 4px 4px 4px 14px;
   background: var(--surface-glass);
-  backdrop-filter: blur(12px);
   border: 1px solid rgba(46, 242, 255, 0.45);
   border-radius: 999px;
   box-shadow: var(--glow-cyan);
@@ -636,7 +646,6 @@ canvas.still {
   font-weight: 500;
   line-height: 1.4;
   background: var(--surface-glass);
-  backdrop-filter: blur(12px);
   border: 1px solid;
   border-radius: 10px;
 }
