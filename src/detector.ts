@@ -1,36 +1,13 @@
-export interface Point {
-  x: number;
-  y: number;
-}
+import type {
+  Detection,
+  DetectorMessage,
+  DetectorRequest,
+  DetectorResponse,
+  Findings,
+  TagPattern,
+} from './detector-messages';
 
-export interface Detection {
-  id: number;
-  center: Point;
-  /** Clockwise from the tag's top-left corner. */
-  corners: Point[];
-}
-
-/**
- * Video formats that begin with the picture's brightness, one byte per pixel,
- * which is all that the detector needs.
- */
-export const GREY_FORMATS: readonly (string | null)[] = [
-  'NV12',
-  'I420',
-  'I422',
-  'I444',
-];
-
-/** What was found in an image. */
-export interface Findings {
-  detections: Detection[];
-  /** How long the detector spent reading the image's pixels, in ms. */
-  readTime: number;
-  /** How long it then took to find the tags, in ms. */
-  time: number;
-  /** Whether the detector uses SIMD, or is the slower fallback. */
-  simd: boolean;
-}
+export type { Detection, Point, TagPattern } from './detector-messages';
 
 /** Supported tag families and how many tags each contains. */
 export const FAMILIES: Record<string, number> = {
@@ -57,30 +34,6 @@ export function safeErrorCorrection(family: string): number {
   const distance = Number(family.match(/h(\d+)$/)![1]);
   return Math.floor((distance - 1) / 2);
 }
-
-/** A tag's cells, row by row: 0 for black, 255 for white, 128 for none. */
-export interface TagPattern {
-  size: number;
-  cells: Uint8Array;
-}
-
-export type DetectorRequest =
-  | {
-      kind: 'detect';
-      /** A video frame must be in one of `GREY_FORMATS`. */
-      image: ImageData | VideoFrame;
-      family: string;
-      bits: number;
-      quadDecimate: number;
-    }
-  | { kind: 'render'; family: string; tag: number };
-
-/** Messages are numbered to match responses with their requests. */
-export type DetectorMessage = DetectorRequest & { id: number };
-
-export type DetectorResponse = { id: number } & (
-  { result: Findings | TagPattern } | { error: string }
-);
 
 // The detector runs in a worker so that slow frames don't hold up the page.
 // The worker handles one request at a time, in order.

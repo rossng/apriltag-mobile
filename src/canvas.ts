@@ -1,27 +1,13 @@
-import { GREY_FORMATS, type Detection, type Point } from './detector';
+import type { Detection, Point } from './detector';
 
-/** A canvas to draw pictures on, optimised if need be for reading them back. */
-export function createSurface(
-  willReadFrequently: boolean
-): CanvasRenderingContext2D {
+/** A canvas for reading the pixels of pictures drawn to it. */
+export function createSurface(): CanvasRenderingContext2D {
   return document
     .createElement('canvas')
-    .getContext('2d', { willReadFrequently })!;
+    .getContext('2d', { willReadFrequently: true })!;
 }
 
-const scratch = createSurface(true);
-
-/** Draws a picture on a surface, resized to fit it. */
-export function drawPicture(
-  surface: CanvasRenderingContext2D,
-  source: CanvasImageSource,
-  width: number,
-  height: number
-): void {
-  surface.canvas.width = width;
-  surface.canvas.height = height;
-  surface.drawImage(source, 0, 0);
-}
+const scratch = createSurface();
 
 /** Reads the pixels of a video frame or image, leaving it on `surface`. */
 export function pixels(
@@ -30,37 +16,10 @@ export function pixels(
   height: number,
   surface = scratch
 ): ImageData {
-  drawPicture(surface, source, width, height);
+  surface.canvas.width = width;
+  surface.canvas.height = height;
+  surface.drawImage(source, 0, 0);
   return surface.getImageData(0, 0, width, height);
-}
-
-/**
- * The video's current frame, if the browser can give it to the detector as it
- * is. That's many times faster than reading its pixels from a canvas, which
- * converts them to RGB and may fetch them from the GPU.
- */
-export function currentFrame(video: HTMLVideoElement): VideoFrame | undefined {
-  if (!('VideoFrame' in window)) return;
-  // TypeScript's DOM types don't include the rotation yet.
-  let frame: VideoFrame & { rotation?: number; flip?: boolean };
-  try {
-    frame = new VideoFrame(video);
-  } catch {
-    return;
-  }
-  const { format, visibleRect, rotation, flip } = frame;
-  // Some cameras' frames need turning upright, which only canvases do. Older
-  // browsers don't say.
-  if (
-    GREY_FORMATS.includes(format) &&
-    visibleRect?.width === video.videoWidth &&
-    visibleRect.height === video.videoHeight &&
-    rotation === 0 &&
-    !flip
-  ) {
-    return frame;
-  }
-  frame.close();
 }
 
 /** How tag IDs are sized: fitted to each tag, or a fixed on-screen size. */

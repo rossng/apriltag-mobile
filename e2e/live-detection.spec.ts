@@ -64,3 +64,61 @@ test('detects and finds tags among many in one frame', async ({
   await app.findTags('7, 70, 140-143');
   await app.expectFoundTags([7, 70, 140, 141, 142, 143]);
 });
+
+test.describe('with a camera that gives RGB frames', () => {
+  test.use({ fakeCamera: { devices: 1, denied: false, rgb: true } });
+
+  test('detects tags', async ({ app, camera }) => {
+    await app.open();
+    await app.setPerfStats(true);
+    await camera.show(tagGrid([1, 2]));
+    await app.expectDetectedTags([1, 2]);
+    await app.expectPerfStat('Frames', /^Direct$/);
+  });
+});
+
+test.describe('in browsers that don’t say if frames are rotated', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      delete (VideoFrame.prototype as { rotation?: unknown }).rotation;
+    });
+  });
+
+  test('uses frames directly once they’re found to be upright', async ({
+    app,
+    camera,
+  }) => {
+    await app.open();
+    await app.setPerfStats(true);
+    // An empty view looks the same either way up.
+    await app.expectPerfStat('Detection rate', /^[1-9]\d* fps$/);
+    await app.expectPerfStat('Frames', /^Via canvas$/);
+
+    await camera.show(tagGrid([1, 2, 3]));
+    await app.expectDetectedTags([1, 2, 3]);
+    await app.expectPerfStat('Frames', /^Direct$/);
+    await app.expectDetectedTags([1, 2, 3]);
+  });
+
+  test('doesn’t use frames that are upside down', async ({
+    app,
+    camera,
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const copyTo = VideoFrame.prototype.copyTo;
+      VideoFrame.prototype.copyTo = async function (buffer, options) {
+        const layout = await copyTo.call(this, buffer, options);
+        const { width, height } = this.visibleRect!;
+        (buffer as Uint8Array).subarray(0, width * height).reverse();
+        return layout;
+      };
+    });
+    await app.open();
+    await app.setPerfStats(true);
+    await camera.show(tagGrid([1, 2, 3]));
+    // Longer than it takes to check the frames.
+    await app.expectDetectedTags([1, 2, 3], { stableForMs: 2500 });
+    await app.expectPerfStat('Frames', /^Via canvas$/);
+  });
+});

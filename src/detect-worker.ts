@@ -1,12 +1,13 @@
 // Runs the WebAssembly detector off the main thread. See detector.ts.
 
-import type {
-  Findings,
-  DetectorMessage,
-  DetectorRequest,
-  DetectorResponse,
-  TagPattern,
-} from './detector';
+import {
+  FRAME_FORMATS,
+  type DetectorMessage,
+  type DetectorRequest,
+  type DetectorResponse,
+  type Findings,
+  type TagPattern,
+} from './detector-messages';
 
 /** Numbers per detection in the results buffer; see wasm/apriltag_wasm.c. */
 const STRIDE = 11;
@@ -77,6 +78,8 @@ async function readImage(
 
   try {
     const { width, height } = image.visibleRect!;
+    const bytes = FRAME_FORMATS[image.format!];
+    if (!bytes) throw new Error(`Unsupported format: ${image.format}`);
     const size = image.allocationSize();
     if (frameData.length < size) frameData = new Uint8Array(size);
     const [{ offset, stride }] = await image.copyTo(frameData);
@@ -84,10 +87,11 @@ async function readImage(
     for (let y = 0; y < height; y++) {
       const start = offset + y * stride;
       wasm.HEAPU8.set(
-        frameData.subarray(start, start + width),
-        imagePtr + y * width
+        frameData.subarray(start, start + width * bytes),
+        imagePtr + y * width * bytes
       );
     }
+    if (bytes === 4) wasm._atag_make_grey(width, height);
     return { width, height };
   } finally {
     // The camera can only have a few frames in use at once.

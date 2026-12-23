@@ -14,6 +14,8 @@ export interface FakeCameraOptions {
   denied: boolean;
   /** Reports a zoomable lens and a torch, as phone cameras often do. */
   phoneControls?: boolean;
+  /** Gives RGB frames, rather than the YUV of most cameras. */
+  rgb?: boolean;
 }
 
 /** The zoom and torch the app has set on the fake camera. */
@@ -120,7 +122,7 @@ export function installBrowserHarness({ tagImages, camera }: HarnessOptions) {
   cameraCanvas.width = camera.width;
   cameraCanvas.height = camera.height;
   // Being opaque makes its frames the same format as a real camera's.
-  const cameraCtx = cameraCanvas.getContext('2d', { alpha: false })!;
+  const cameraCtx = cameraCanvas.getContext('2d', { alpha: !!camera.rgb })!;
   let currentScene: Scene | null = null;
   let currentFrame: HTMLCanvasElement | null = null;
 
