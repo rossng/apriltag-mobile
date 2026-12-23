@@ -4,8 +4,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    # Pinned, since ./wasm/quad_thresh.c replaces some of the library and depends
+    # on its internals. See the README for how to update it.
     apriltag-src = {
-      url = "github:AprilRobotics/apriltag";
+      url = "github:AprilRobotics/apriltag/b7c0ebe9aa20f82ec7a828579004f9e706bfecd9";
       flake = false;
     };
   };
@@ -22,9 +24,38 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        # Builds the AprilTag detector to WebAssembly, linking the
-        # AprilRobotics/apriltag C sources together with the wrapper in
-        # ./wasm/apriltag_wasm.c. Produces apriltag_wasm.{js,wasm,d.ts}.
+        # Compiles the AprilRobotics/apriltag C sources together with the
+        # wrapper in ./wasm/apriltag_wasm.c to `output`, a .js file with a .wasm
+        # file beside it. Unless `faster` is false, two of the library's sources
+        # are replaced by faster versions in ./wasm, which include the originals.
+        compile =
+          {
+            output,
+            environment,
+            faster ? true,
+            flags ? "",
+          }:
+          let
+            replaced = if faster then "_pywrap|_quad_thresh|" else "_pywrap";
+          in
+          ''
+            export HOME=$TMPDIR
+            emcc -O3 -msimd128 \
+              -s MODULARIZE=1 \
+              -s EXPORT_ES6 \
+              -s ENVIRONMENT=${environment} \
+              -s ALLOW_MEMORY_GROWTH=1 \
+              -s EXPORTED_RUNTIME_METHODS='["ccall", "HEAPU8", "HEAPF64"]' \
+              -I${apriltag-src} \
+              ${flags} \
+              -o ${output} \
+              $(ls ${apriltag-src}/*.c ${apriltag-src}/common/*.c | grep -v -E '/apriltag(${replaced})\.c$') \
+              ${./wasm/apriltag_wasm.c} \
+              ${pkgs.lib.optionalString faster "${./wasm/detector.c} ${./wasm/quad_thresh.c}"}
+          '';
+
+        # Builds the AprilTag detector to WebAssembly. Produces
+        # apriltag_wasm.{js,wasm,d.ts}.
         apriltagWasm = pkgs.stdenv.mkDerivation {
           pname = "apriltag-wasm";
           version = builtins.substring 0 7 apriltag-src.rev;
@@ -39,19 +70,12 @@
           buildPhase = ''
             runHook preBuild
 
-            export HOME=$TMPDIR
             mkdir -p out
-            emcc -Os \
-              -s MODULARIZE=1 \
-              -s EXPORT_ES6 \
-              -s ENVIRONMENT=worker \
-              -s ALLOW_MEMORY_GROWTH=1 \
-              -s EXPORTED_RUNTIME_METHODS='["ccall", "HEAPU8", "HEAPF64"]' \
-              -I${apriltag-src} \
-              --emit-tsd apriltag_wasm.d.ts \
-              -o out/apriltag_wasm.js \
-              $(ls ${apriltag-src}/*.c ${apriltag-src}/common/*.c | grep -v apriltag_pywrap.c) \
-              ${./wasm/apriltag_wasm.c}
+            ${compile {
+              output = "out/apriltag_wasm.js";
+              environment = "worker";
+              flags = "--emit-tsd apriltag_wasm.d.ts";
+            }}
 
             runHook postBuild
           '';
@@ -68,6 +92,23 @@
             runHook postInstall
           '';
         };
+
+        # The detector built for Node, with and without the faster versions of
+        # the library's sources, for ./wasm/compare.mjs.
+        comparisonWasm = pkgs.runCommand "apriltag-wasm-comparison" {
+          nativeBuildInputs = [ pkgs.emscripten ];
+        } ''
+          mkdir -p $out
+          ${compile {
+            output = "$out/upstream.mjs";
+            environment = "node";
+            faster = false;
+          }}
+          ${compile {
+            output = "$out/ours.mjs";
+            environment = "node";
+          }}
+        '';
 
         # Copy the build artifacts into the source tree:
         #   - public/        gets the license text, which Vite copies
@@ -122,6 +163,17 @@
               ${installWasm}
               [ -d node_modules ] || npm install
               exec npm run dev
+            ''
+          );
+        };
+
+        # Compares the speed and accuracy of the detector with upstream's.
+        apps.compare = {
+          type = "app";
+          program = toString (
+            pkgs.writeShellScript "apriltag-mobile-compare" ''
+              exec ${pkgs.nodejs}/bin/node ${./wasm/compare.mjs} \
+                ${comparisonWasm}/upstream.mjs ${comparisonWasm}/ours.mjs "$@"
             ''
           );
         };

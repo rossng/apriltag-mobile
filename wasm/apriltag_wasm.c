@@ -7,6 +7,7 @@
 #include <emscripten.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wasm_simd128.h>
 
 #include "apriltag.h"
 #include "tag16h5.h"
@@ -112,16 +113,38 @@ EMSCRIPTEN_KEEPALIVE int atag_render(const char *name, int id) {
     return size;
 }
 
+// Converts four RGBA pixels to the sums of their red, green and blue.
+static v128_t sum_rgb(const uint8_t *rgba) {
+    v128_t rgb = wasm_v128_and(wasm_v128_load(rgba), wasm_u32x4_splat(0xffffff));
+    return wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(rgb));
+}
+
+// Converts the image buffer from RGBA to greyscale, the mean of red, green and
+// blue, in place.
+static void make_grey(int pixels) {
+    // Multiplying by this, as a fraction of 32768, divides by 3 with rounding.
+    const v128_t third = wasm_i16x8_splat(10923);
+    int i = 0;
+    for (; i + 16 <= pixels; i += 16) {
+        const uint8_t *p = image + 4 * i;
+        v128_t a = wasm_i16x8_narrow_i32x4(sum_rgb(p), sum_rgb(p + 16));
+        v128_t b = wasm_i16x8_narrow_i32x4(sum_rgb(p + 32), sum_rgb(p + 48));
+        wasm_v128_store(image + i,
+                        wasm_u8x16_narrow_i16x8(wasm_i16x8_q15mulr_sat(a, third),
+                                                wasm_i16x8_q15mulr_sat(b, third)));
+    }
+    for (; i < pixels; i++) {
+        const uint8_t *p = image + 4 * i;
+        image[i] = (p[0] + p[1] + p[2] + 1) / 3;
+    }
+}
+
 // Detects tags in the image buffer, overwriting it with its greyscale
 // version. Quads are found in an image downsampled by quad_decimate, which is
 // faster but misses smaller tags. Returns the number of detections written to
 // atag_results().
 EMSCRIPTEN_KEEPALIVE int atag_detect(int width, int height, float quad_decimate) {
-    int pixels = width * height;
-    for (int i = 0; i < pixels; i++) {
-        const uint8_t *p = image + 4 * i;
-        image[i] = (p[0] + p[1] + p[2] + 1) / 3;
-    }
+    make_grey(width * height);
 
     detector->quad_decimate = quad_decimate;
     image_u8_t grey = {.width = width, .height = height, .stride = width, .buf = image};

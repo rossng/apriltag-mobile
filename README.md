@@ -19,8 +19,9 @@ selects the family; without `family`, the IDs are for tag36h11.
 ## Local Development
 
 The whole build is driven by Nix. `apriltag-src` is fetched as a flake input
-(pinned in `flake.lock`) and compiled to WASM alongside the small wrapper in
-`wasm/apriltag_wasm.c`.
+(pinned in `flake.nix`) and compiled to WASM alongside the small wrapper in
+`wasm/apriltag_wasm.c`. The slowest parts of the library are replaced by faster
+SIMD versions in `wasm/quad_thresh.c` and `wasm/detector.c`.
 
 ```bash
 git clone https://github.com/rossng/apriltag-mobile.git
@@ -41,11 +42,20 @@ To test the app on a phone, open `/test-tags/` on another screen (e.g.
 page of tags, with controls for the family, size and IDs, each of which can be
 randomised. Its settings are kept in the URL.
 
-To bump the apriltag library version:
+To check the speed and accuracy of the detector against unmodified upstream, on
+random images of tags:
 
 ```bash
-nix flake update apriltag-src
+nix run .#compare
 ```
+
+To update the apriltag library:
+
+1. Look for changes to `apriltag_quad_thresh.c` upstream since the commit pinned
+   in `flake.nix`, and carry any that matter over to `wasm/quad_thresh.c`, which
+   replaces it.
+2. Change the commit in `flake.nix`, and run `nix flake lock`.
+3. Run `nix run .#compare`, then `nix run .#build` and the tests.
 
 ## License
 

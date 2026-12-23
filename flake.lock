@@ -13,6 +13,7 @@
       "original": {
         "owner": "AprilRobotics",
         "repo": "apriltag",
+        "rev": "b7c0ebe9aa20f82ec7a828579004f9e706bfecd9",
         "type": "github"
       }
     },
