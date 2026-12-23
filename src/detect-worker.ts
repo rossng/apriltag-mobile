@@ -1,7 +1,7 @@
 // Runs the WebAssembly detector off the main thread. See detector.ts.
 
 import type {
-  Detection,
+  Findings,
   DetectorMessage,
   DetectorRequest,
   DetectorResponse,
@@ -17,9 +17,11 @@ const SIMD_TEST = new Uint8Array([
   0, 65, 0, 253, 15, 253, 98, 11,
 ]);
 
+const simd = WebAssembly.validate(SIMD_TEST);
+
 /** Loads the detector, or a slower one in browsers without SIMD. */
 async function load() {
-  const { default: createModule } = WebAssembly.validate(SIMD_TEST)
+  const { default: createModule } = simd
     ? await import('./apriltag/apriltag_wasm.js')
     : await import('./apriltag/apriltag_wasm_fallback.js');
   return createModule();
@@ -47,7 +49,8 @@ self.onmessage = async ({ data }: MessageEvent<DetectorMessage>) => {
     family,
     bits,
     quadDecimate,
-  }: Extract<DetectorRequest, { kind: 'detect' }>): Detection[] {
+  }: Extract<DetectorRequest, { kind: 'detect' }>): Findings {
+    const began = performance.now();
     // Only reconfigures the detector when the family or bits change.
     const status = wasm.ccall(
       'atag_set_family',
@@ -65,7 +68,7 @@ self.onmessage = async ({ data }: MessageEvent<DetectorMessage>) => {
     const start = wasm._atag_results() / Float64Array.BYTES_PER_ELEMENT;
     const r = wasm.HEAPF64.subarray(start, start + count * STRIDE);
 
-    return Array.from({ length: count }, (_, i) => {
+    const detections = Array.from({ length: count }, (_, i) => {
       const at = (j: number) => r[i * STRIDE + j];
       return {
         id: at(0),
@@ -76,6 +79,7 @@ self.onmessage = async ({ data }: MessageEvent<DetectorMessage>) => {
         })),
       };
     });
+    return { detections, time: performance.now() - began, simd };
   }
 
   function renderTag({
