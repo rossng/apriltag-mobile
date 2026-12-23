@@ -2,13 +2,14 @@
 // might be tags. It takes most of the detector's time.
 //
 // This follows the same steps as upstream's version, which it includes for its
-// types and helpers, and finds the same tags other than a few borderline ones:
+// types and helpers, but finds slightly different quads:
 //
-// - Thresholding uses SIMD.
+// - Thresholding uses SIMD, and ignores areas that vary no more than noise.
 // - Connected components are found by joining horizontal runs of pixels,
 //   rather than individual pixels.
-// - Points on the edges between components are found with SIMD, and grouped
-//   without allocating memory for each group.
+// - Edges between components are found from the same runs. Those that are the
+//   wrong size, too rough or the wrong way round to be a tag are dropped before
+//   listing their points.
 // - Quads are fitted with SIMD and a faster sort, without repeating line fits.
 //
 // It is single-threaded, and doesn't write upstream's debug images.
@@ -54,6 +55,18 @@ either expressed or implied, of the Regents of The University of Michigan.
 #define NO_CONTRAST 127
 /** Components with fewer pixels than this are ignored, as upstream. */
 #define MIN_COMPONENT_PIXELS 25
+/** How many times longer than a straight one an edge can be, from being rough. */
+#define ROUGHNESS 1.5f
+/**
+ * The least that pixels must vary to look for edges, out of 255. Upstream's
+ * min_white_black_diff is 5, but gradual shading with a little noise exceeds
+ * that, and breaks up into many tiny areas.
+ */
+#define MIN_CONTRAST 10
+/** How much more than the flattest areas others can vary, from noise alone. */
+#define NOISE_MARGIN 1.5f
+/** The most variation to put down to noise, out of 255. */
+#define MAX_NOISE 16
 
 static void *checked_realloc(void *p, size_t size) {
     p = realloc(p, size);
@@ -123,10 +136,28 @@ static void spread(const uint8_t *in, int stride, int tw, uint8_t *out, bool max
 }
 
 /**
- * Makes each pixel black (0) or white (255), whichever it's closer to in the
- * surrounding tiles, or NO_CONTRAST. Gives the same result as threshold().
+ * Estimates how much pixels vary from noise alone, given the extremes around
+ * each tile, from the tiles that vary the least. Edges in areas that vary no
+ * more than this couldn't be told from noise, and looking for them is slow.
  */
-static image_u8_t *fast_threshold(apriltag_detector_t *td, image_u8_t *im) {
+static int noise_level(const uint8_t *min, const uint8_t *max, int stride, int tw, int th) {
+    uint32_t tiles[256] = {0};
+    for (int ty = 0; ty < th; ty++) {
+        for (int tx = 0; tx < tw; tx++) tiles[max[ty * stride + tx] - min[ty * stride + tx]]++;
+    }
+    uint32_t quarter = (uint32_t)tw * th / 4, total = 0;
+    int level = 0;
+    while (level < 255 && (total += tiles[level]) <= quarter) level++;
+    // There might not be any flat areas, so don't ignore much.
+    return imin(level * NOISE_MARGIN, MAX_NOISE);
+}
+
+/**
+ * Makes each pixel black (0) or white (255), whichever it's closer to in the
+ * surrounding tiles, or NO_CONTRAST. Gives the same result as threshold(), other
+ * than ignoring more areas.
+ */
+static image_u8_t *fast_threshold(image_u8_t *im) {
     int w = im->width, h = im->height, s = im->stride;
     int tw = w / TILE, th = h / TILE;
     image_u8_t *out = image_u8_create_alignment(w, h, s);
@@ -142,12 +173,16 @@ static image_u8_t *fast_threshold(apriltag_detector_t *td, image_u8_t *im) {
         tile_extremes(im->buf + ty * TILE * s, s, tw, mins + at, maxs + at);
     }
 
-    uint8_t *min = checked_realloc(NULL, tw + 16), *max = checked_realloc(NULL, tw + 16);
-    int min_diff = td->qtp.min_white_black_diff;
+    // What's in the tiles around each, with room to write past the end.
+    uint8_t *mins3 = checked_realloc(NULL, size), *maxs3 = checked_realloc(NULL, size);
     for (int ty = 0; ty < th; ty++) {
         size_t at = (size_t)(ty + 1) * ts + 1;
-        spread(mins + at, ts, tw, min, false);
-        spread(maxs + at, ts, tw, max, true);
+        spread(mins + at, ts, tw, mins3 + ty * ts, false);
+        spread(maxs + at, ts, tw, maxs3 + ty * ts, true);
+    }
+    int min_diff = imax(MIN_CONTRAST, noise_level(mins3, maxs3, ts, tw, th));
+    for (int ty = 0; ty < th; ty++) {
+        const uint8_t *min = mins3 + ty * ts, *max = maxs3 + ty * ts;
 
         // Partial tiles at the edges use the nearest whole tile's threshold,
         // and are never NO_CONTRAST.
@@ -182,10 +217,10 @@ static image_u8_t *fast_threshold(apriltag_detector_t *td, image_u8_t *im) {
         }
     }
 
-    free(min);
-    free(max);
     free(mins);
     free(maxs);
+    free(mins3);
+    free(maxs3);
     return out;
 }
 
@@ -194,21 +229,46 @@ static image_u8_t *fast_threshold(apriltag_detector_t *td, image_u8_t *im) {
 
 /** A horizontal run of pixels with the same value. */
 struct run {
-    /** The last pixel's x coordinate. The run starts after the one before. */
-    uint16_t end;
-    uint8_t value;
     /** Another run in the same component, or itself. Never a later run. */
     uint32_t parent;
     /** The number of pixels in the component, for a run that is its own parent. */
     uint32_t size;
+    /** The first and last pixels' x coordinates. */
+    uint16_t start, end;
+    uint8_t value;
+    /** Whether the component is too small to matter. */
+    bool small;
 };
 
-struct runs {
-    struct run *run;
-    /** The index of each row's first run, then the total. */
-    uint32_t *row;
-    size_t capacity;
+/**
+ * Consecutive points, half a pixel apart, on the edge between two runs of
+ * opposite colours in neighbouring rows.
+ */
+struct span {
+    /** The runs above and below. */
+    uint32_t above, below;
+    /** The points' coordinates, in half pixels. */
+    uint16_t x0, x1, y;
+    /** Whether it's the run below that's white. */
+    uint16_t white_below;
 };
+
+/** An array that keeps its memory for the next image. */
+#define BUFFER(type) struct { type *at; size_t capacity; }
+
+/** Makes room in a buffer, keeping what's in it. */
+#define RESERVE(buffer, n)                                                      \
+    do {                                                                        \
+        size_t n_ = (n);                                                        \
+        if (n_ > (buffer).capacity) {                                           \
+            (buffer).capacity = n_ + n_ / 2;                                    \
+            (buffer).at = checked_realloc(                                      \
+                (buffer).at, (buffer).capacity * sizeof(*(buffer).at));         \
+        }                                                                       \
+    } while (0)
+
+static BUFFER(struct run) runs;
+static BUFFER(struct span) spans;
 
 static uint32_t find_root(struct run *run, uint32_t i) {
     while (run[i].parent != i) {
@@ -232,94 +292,105 @@ static uint32_t find_runs(const uint8_t *p, int w, struct run *run, uint32_t n) 
 #define END_RUN(at)                                                          \
     do {                                                                     \
         int end_ = (at);                                                     \
-        run[n] = (struct run){end_, p[end_], n, end_ - start + 1};           \
+        run[n] = (struct run){n, end_ - start + 1, start, end_, p[end_], 0}; \
         start = end_ + 1;                                                    \
         n++;                                                                 \
     } while (0)
 
-    // The last pixel is always a run of its own, since upstream never joins
-    // it to the one before.
-    int x = 0, last = w - 2;
-    for (; x + 16 <= last; x += 16) {
-        v128_t same = wasm_i8x16_eq(wasm_v128_load(p + x), wasm_v128_load(p + x + 1));
-        uint32_t ends = ~wasm_i8x16_bitmask(same) & 0xffff;
-        for (; ends; ends &= ends - 1) END_RUN(x + __builtin_ctz(ends));
+    int x = 0;
+    for (; x + 64 < w; x += 64) {
+        uint64_t ends = 0;
+        for (int i = 0; i < 64; i += 16) {
+            v128_t same = wasm_i8x16_eq(wasm_v128_load(p + x + i),
+                                        wasm_v128_load(p + x + i + 1));
+            ends |= (uint64_t)(~wasm_i8x16_bitmask(same) & 0xffff) << i;
+        }
+        for (; ends; ends &= ends - 1) END_RUN(x + __builtin_ctzll(ends));
     }
-    for (; x < last; x++) {
+    for (; x < w - 1; x++) {
         if (p[x] != p[x + 1]) END_RUN(x);
     }
-    END_RUN(last);
     END_RUN(w - 1);
 #undef END_RUN
     return n;
 }
 
 /**
- * Finds connected components: white pixels connect to all 8 neighbours, but
- * black ones only to 4. Afterwards, each run's parent is its component's root,
- * and components too small to matter have been changed to NO_CONTRAST.
+ * Finds connected components and the edges between them. White pixels connect
+ * to all 8 neighbours, but black ones only to 4. Afterwards, each run's parent
+ * is its component's root. Outputs the numbers of runs and spans.
  */
-static struct runs find_components(image_u8_t *im) {
+static void find_components(image_u8_t *im, uint32_t *run_count, size_t *span_count) {
     int w = im->width, h = im->height;
-    struct runs runs = {.row = checked_realloc(NULL, sizeof(uint32_t) * (h + 1))};
-    uint32_t n = 0;
+    uint32_t n = 0, above = 0;
+    size_t s = 0;
 
     for (int y = 0; y < h; y++) {
-        if (n + w > runs.capacity) {
-            runs.capacity = 2 * runs.capacity + 16 * (size_t)w;
-            runs.run = checked_realloc(runs.run, runs.capacity * sizeof(struct run));
-        }
-        struct run *run = runs.run;
-        uint32_t first = n;
-        runs.row[y] = first;
+        RESERVE(runs, n + (size_t)w);
+        struct run *run = runs.at;
+        uint32_t i = above, j = n;
+        above = n;
         n = find_runs(im->buf + y * im->stride, w, run, n);
         if (y == 0) continue;
 
-        // Join these runs to those they touch in the row above. Upstream
-        // doesn't look up from the first or last pixel in a row.
-        uint32_t up = runs.row[y - 1];
-        int start = 0;
-        for (uint32_t i = first; i < n; i++) {
-            int from = imax(start, 1), to = imin(run[i].end, w - 2);
-            uint8_t value = run[i].value;
-            start = run[i].end + 1;
-            if (value == NO_CONTRAST || from > to) continue;
-            if (value == 255) {
-                from--;
-                to++;
+        // Go through each pair of runs that touch, in this row and the one
+        // above. There are at most two for each place that a run ends, and one
+        // for each corner that four meet at.
+        RESERVE(spans, s + 4 * (size_t)w);
+        struct span *span = spans.at;
+        const int edge_y = 2 * y - 1;
+        for (;;) {
+            struct run a = run[i], b = run[j];
+            uint8_t different = a.value ^ b.value;
+            // Inverting NO_CONTRAST gives 128, so it's not the opposite of
+            // anything. Always write this, but only sometimes keep it, since
+            // which is hard for the processor to predict.
+            span[s] = (struct span){
+                i, j,
+                2 * imax(a.start, b.start) - (a.start != b.start),
+                2 * imin(a.end, b.end) + (a.end != b.end), edge_y, b.value & 1};
+            s += different == 255;
+            if (different == 0 && a.value != NO_CONTRAST) join(run, i, j);
+
+            if (a.end != b.end) {
+                bool next_above = a.end < b.end;
+                i += next_above;
+                j += !next_above;
+                continue;
             }
-            while (run[up].end < from) up++;
-            for (uint32_t j = up;; j++) {
-                if (run[j].value == value) join(run, i, j);
-                if (run[j].end >= to) break;
-            }
-            // The next run can touch the last of these too, so `up` stays put.
+            if (a.end == w - 1) break;
+            // Four runs meet at a corner, so also look at the diagonals.
+            uint8_t a2 = run[i + 1].value, b2 = run[j + 1].value;
+            bool down = (a.value ^ b2) == 255, up = (a2 ^ b.value) == 255;
+            span[s] = (struct span){down ? i : i + 1, down ? j + 1 : j,
+                                    2 * a.end + 1, 2 * a.end + 1, edge_y,
+                                    (down ? b2 : b.value) & 1};
+            s += down | up;
+            if ((a.value & b2) == 255) join(run, i, j + 1);
+            if ((a2 & b.value) == 255) join(run, i + 1, j);
+            i++;
+            j++;
         }
     }
-    runs.row[h] = n;
 
     // Parents come before their children, so are already up to date.
-    struct run *run = runs.run;
+    struct run *run = runs.at;
     for (uint32_t i = 0; i < n; i++) {
         uint32_t root = run[run[i].parent].parent;
         run[i].parent = root;
         if (root != i) run[root].size += run[i].size;
     }
-    for (int y = 0; y < h; y++) {
-        uint8_t *p = im->buf + y * im->stride;
-        int start = 0;
-        for (uint32_t i = runs.row[y]; i < runs.row[y + 1]; i++) {
-            int end = run[i].end + 1;
-            if (run[run[i].parent].size < MIN_COMPONENT_PIXELS)
-                memset(p + start, NO_CONTRAST, end - start);
-            start = end;
-        }
+    for (uint32_t i = 0; i < n; i++) {
+        if (run[run[i].parent].size < MIN_COMPONENT_PIXELS) run[i].small = true;
     }
-    return runs;
+    *run_count = n;
+    *span_count = s;
 }
 
 // ---------------------------------------------------------------------------
 // Clustering
+
+#define NONE UINT32_MAX
 
 /** The points along the edge between one black and one white component. */
 struct edge {
@@ -328,167 +399,141 @@ struct edge {
     uint32_t next;
     /** How many points it has. */
     uint32_t size;
+    /** The range of the points' coordinates, in half pixels. */
+    uint16_t x0, x1, y0, y1;
+    /**
+     * Totals over the points where it's level, and then where it's upright, of
+     * which way white is (-1 or 1), and that times the point's position. They
+     * can overflow, but not for edges that are short enough to be used.
+     */
+    uint32_t down, down_y, right, right_x;
+    /**
+     * Where its points start in `points`, or NONE if it can't be a tag.
+     * find_points() moves this to their end.
+     */
+    uint32_t start;
 };
 
-#define NONE UINT32_MAX
-#define EDGE_BUCKETS 8192
+#define EDGE_BUCKETS 16384
 
-/** A point on an edge, in half pixels, and the direction to the white side. */
-struct point {
-    uint16_t x, y;
-    int16_t gx, gy;
-};
+static uint32_t bucket[EDGE_BUCKETS];
+static BUFFER(struct edge) edges;
+/** The edge that each span, and the end of each run, belongs to, or NONE. */
+static BUFFER(uint32_t) span_edge;
+static BUFFER(uint32_t) run_edge;
+/** Points grouped by edge: x in the low half, and y in the high half. */
+static BUFFER(uint32_t) points;
 
-/** A point as a single number, whose x can be added to. */
-static uint64_t pack_point(int x, int y, int gx, int gy) {
-    return ((uint64_t)(uint16_t)gy << 48) + ((uint64_t)(uint16_t)gx << 32) +
-           ((uint64_t)y << 16) + x;
+/** Finds or adds the edge between two components. Needs room for one more. */
+static uint32_t find_edge(uint32_t a, uint32_t b, uint32_t *count) {
+    uint32_t lo = a < b ? a : b, hi = a < b ? b : a;
+    uint32_t hash = (lo * 0x9e3779b1u) ^ (hi * 0x85ebca77u);
+    uint32_t *head = &bucket[(hash ^ hash >> 15) % EDGE_BUCKETS];
+    struct edge *edge = edges.at;
+    for (uint32_t i = *head; i != NONE; i = edge[i].next) {
+        if (edge[i].a == lo && edge[i].b == hi) return i;
+    }
+    edge[*count] = (struct edge){
+        .a = lo, .b = hi, .next = *head, .x0 = UINT16_MAX, .y0 = UINT16_MAX};
+    return *head = (*count)++;
 }
 
-struct edges {
-    struct edge *edge;
-    uint32_t count, capacity;
-    uint32_t bucket[EDGE_BUCKETS];
-    /** Every edge's points, in the order found. */
-    struct point *point;
-    /** The edge each point belongs to. */
-    uint32_t *owner;
-    size_t points, point_capacity;
-};
-
-static uint32_t find_edge(struct edges *edges, uint32_t a, uint32_t b) {
-    if (a > b) {
-        uint32_t tmp = a;
-        a = b;
-        b = tmp;
-    }
-    uint32_t *bucket =
-        &edges->bucket[u64hash_2(((uint64_t)b << 32) + a) % EDGE_BUCKETS];
-    for (uint32_t i = *bucket; i != NONE; i = edges->edge[i].next) {
-        if (edges->edge[i].a == a && edges->edge[i].b == b) return i;
-    }
-    if (edges->count == edges->capacity) {
-        edges->capacity = 2 * edges->capacity + 1024;
-        edges->edge =
-            checked_realloc(edges->edge, edges->capacity * sizeof(struct edge));
-    }
-    edges->edge[edges->count] = (struct edge){a, b, *bucket, 0};
-    return *bucket = edges->count++;
-}
-
-/** Labels each pixel in a row with the root of its component. */
-static void label_row(const struct runs *runs, int y, uint32_t *label) {
-    int start = 0;
-    for (uint32_t i = runs->row[y]; i < runs->row[y + 1]; i++) {
-        int end = runs->run[i].end + 1;
-        v128_t root = wasm_u32x4_splat(runs->run[i].parent);
-        // Runs are mostly short, so write too much rather than exactly enough.
-        for (int x = start; x < end; x += 4) wasm_v128_store(label + x, root);
-        start = end;
-    }
-}
-
-/** Which of 64 pixels are the opposite of those at `q`: black and white. */
-static uint64_t opposites(const uint8_t *p, const uint8_t *q) {
-    uint64_t bits = 0;
-    for (int i = 0; i < 4; i++) {
-        // Inverting NO_CONTRAST gives 128, which never matches.
-        v128_t inverse = wasm_v128_not(wasm_v128_load(p + 16 * i));
-        v128_t match = wasm_i8x16_eq(inverse, wasm_v128_load(q + 16 * i));
-        bits |= (uint64_t)wasm_i8x16_bitmask(match) << (16 * i);
-    }
-    return bits;
+/** Adds points to what's known of an edge. */
+static void extend(struct edge *e, int x0, int x1, int y) {
+    e->size += x1 - x0 + 1;
+    if (x0 < e->x0) e->x0 = x0;
+    if (x1 > e->x1) e->x1 = x1;
+    if (y < e->y0) e->y0 = y;
+    if (y > e->y1) e->y1 = y;
 }
 
 /**
- * Finds the points halfway between each black pixel and its white neighbours,
- * grouped by the components on either side.
+ * Groups the points halfway between black pixels and their white neighbours by
+ * the components on either side. Returns the number of edges.
  */
-static struct edges *find_edges(image_u8_t *im, const struct runs *runs) {
-    int w = im->width, h = im->height;
-    struct edges *edges = checked_realloc(NULL, sizeof(struct edges));
-    memset(edges, 0, sizeof(struct edges));
-    memset(edges->bucket, 0xff, sizeof(edges->bucket));
+static uint32_t find_edges(uint32_t run_count, size_t span_count) {
+    const struct run *run = runs.at;
+    memset(bucket, 0xff, sizeof(bucket));
+    RESERVE(span_edge, span_count);
+    RESERVE(run_edge, run_count);
+    uint32_t count = 0;
 
-    // This row of pixels and the next, and their labels, with room for SIMD to
-    // go past the end.
-    size_t padded = w + 80;
-    uint8_t *rows = checked_realloc(NULL, 2 * padded);
-    memset(rows, NO_CONTRAST, 2 * padded);
-    uint8_t *here = rows, *below = rows + padded;
-    uint32_t *labels = checked_realloc(NULL, 2 * padded * sizeof(uint32_t));
-    uint32_t *label = labels, *label_below = labels + padded;
-    memcpy(below, im->buf + im->stride, w);
-    label_row(runs, 1, label_below);
-
-    // The latest edge, since the next point is likely to be on it too.
-    uint32_t last_a = NONE, last_b = NONE, last_edge = NONE;
-
-    for (int y = 1; y < h - 1; y++) {
-        uint8_t *swap = here;
-        here = below;
-        below = swap;
-        memcpy(below, im->buf + (y + 1) * im->stride, w);
-        uint32_t *swap_label = label;
-        label = label_below;
-        label_below = swap_label;
-        label_row(runs, y + 1, label_below);
-
-        if (edges->points + 4 * (size_t)w > edges->point_capacity) {
-            size_t capacity = 2 * edges->point_capacity + 32 * (size_t)w;
-            edges->point_capacity = capacity;
-            edges->point = checked_realloc(edges->point, capacity * sizeof(struct point));
-            edges->owner = checked_realloc(edges->owner, capacity * sizeof(uint32_t));
-        }
-        size_t n = edges->points;
-
-        // Upstream skips the first and last pixel in each row.
-        uint64_t last_down_right = 0;
-        for (int x0 = 1; x0 < w - 1; x0 += 64) {
-            const uint8_t *p = here + x0, *q = below + x0;
-            int left = w - 1 - x0;
-            uint64_t inside = left < 64 ? (1ull << left) - 1 : ~0ull;
-            uint64_t right = opposites(p, p + 1) & inside;
-            uint64_t down = opposites(p, q) & inside;
-            uint64_t down_right = opposites(p, q + 1) & inside;
-            // Where the previous pixel has a point down and right, a point
-            // down and left would be the same.
-            uint64_t down_left = opposites(p, q - 1) & inside &
-                                 ~(down_right << 1 | last_down_right >> 63);
-            last_down_right = down_right;
-
-#define ADD_POINTS(bits, dx, dy, labels)                                       \
+    // The latest edge, since the next points are likely to be on it too.
+    uint32_t last_a = NONE, last_b = NONE, last = NONE;
+#define FIND(a, b)                                                             \
     do {                                                                       \
-        /* From black to white, or white to black. */                          \
-        const uint64_t point_[2] = {                                           \
-            pack_point(2 * x0 + (dx), 2 * y + (dy), (dx) * 255, (dy) * 255),   \
-            pack_point(2 * x0 + (dx), 2 * y + (dy), (dx) * -255, (dy) * -255)}; \
-        for (uint64_t bits_ = (bits); bits_; bits_ &= bits_ - 1) {             \
-            int i_ = __builtin_ctzll(bits_);                                   \
-            uint32_t a_ = label[x0 + i_], b_ = (labels)[x0 + i_ + (dx)];       \
-            if ((a_ != last_a) | (b_ != last_b)) {                             \
-                last_edge = find_edge(edges, a_, b_);                          \
-                last_a = a_;                                                   \
-                last_b = b_;                                                   \
-            }                                                                  \
-            uint64_t packed_ = point_[p[i_] & 1] + 2 * i_;                     \
-            memcpy(&edges->point[n], &packed_, sizeof(packed_));               \
-            edges->owner[n++] = last_edge;                                     \
+        if ((a) != last_a || (b) != last_b) {                                  \
+            RESERVE(edges, count + (size_t)1);                                 \
+            last = find_edge(a, b, &count);                                    \
+            last_a = (a);                                                      \
+            last_b = (b);                                                      \
         }                                                                      \
     } while (0)
-            ADD_POINTS(right, 1, 0, label);
-            ADD_POINTS(down, 0, 1, label_below);
-            ADD_POINTS(down_left, -1, 1, label_below);
-            ADD_POINTS(down_right, 1, 1, label_below);
-#undef ADD_POINTS
-        }
-        edges->points = n;
+
+    for (size_t i = 0; i < span_count; i++) {
+        const struct span *s = &spans.at[i];
+        const struct run *above = &run[s->above], *below = &run[s->below];
+        span_edge.at[i] = NONE;
+        if (above->small | below->small) continue;
+        uint32_t a = above->parent, b = below->parent;
+        FIND(a, b);
+        span_edge.at[i] = last;
+        struct edge *e = &edges.at[last];
+        extend(e, s->x0, s->x1, s->y);
+        int down = s->white_below ? s->x1 - s->x0 + 1 : s->x0 - s->x1 - 1;
+        e->down += down;
+        e->down_y += down * s->y;
     }
 
-    free(rows);
-    free(labels);
-    for (size_t i = 0; i < edges->points; i++) edges->edge[edges->owner[i]].size++;
-    return edges;
+    // Where runs of opposite colours meet in the same row. The next run is in
+    // the next row after a row's last one, which starts from 0.
+    int y = 0;
+    for (uint32_t i = 0; i + 1 < run_count; i++) {
+        const struct run *r = &run[i];
+        run_edge.at[i] = NONE;
+        if (r[1].start == 0) {
+            y++;
+            continue;
+        }
+        if (((r[0].value ^ r[1].value) != 255) | r[0].small | r[1].small) continue;
+        uint32_t a = r[0].parent, b = r[1].parent;
+        FIND(a, b);
+        run_edge.at[i] = last;
+        struct edge *e = &edges.at[last];
+        int x = 2 * r->end + 1;
+        extend(e, x, x, 2 * y);
+        int right = r[1].value ? 1 : -1;
+        e->right += right;
+        e->right_x += right * x;
+    }
+#undef FIND
+    return count;
+}
+
+/** Lists the points of each edge that has a start. */
+static void find_points(uint32_t run_count, size_t span_count, uint32_t total) {
+    // With room for SIMD to go past the end.
+    RESERVE(points, total + (size_t)4);
+    struct edge *edge = edges.at;
+    // Moves each edge's start to its end.
+    for (size_t i = 0; i < span_count; i++) {
+        uint32_t owner = span_edge.at[i];
+        if (owner == NONE || edge[owner].start == NONE) continue;
+        const struct span *s = &spans.at[i];
+        uint32_t *out = points.at + edge[owner].start;
+        int n = s->x1 - s->x0 + 1;
+        uint32_t first = (uint32_t)s->y << 16 | s->x0;
+        for (int j = 0; j < n; j++) out[j] = first + j;
+        edge[owner].start += n;
+    }
+    int y = 0;
+    for (uint32_t i = 0; i + 1 < run_count; i++) {
+        const struct run *r = &runs.at[i];
+        uint32_t owner = run_edge.at[i];
+        if (owner != NONE && edge[owner].start != NONE)
+            points.at[edge[owner].start++] = (uint32_t)(2 * y) << 16 | (2 * r->end + 1);
+        y += r[1].start == 0;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -506,7 +551,7 @@ struct scratch {
  * Sorts keys, using `tmp` as space, and returns whichever of the two the
  * result ends up in. Merges from both ends at once, without branches.
  */
-static uint64_t *sort_keys(uint64_t *key, uint64_t *tmp, int n) {
+static uint64_t *merge_sort(uint64_t *key, uint64_t *tmp, int n) {
     const int block = 8;
     for (int from = 0; from < n; from += block) {
         int to = imin(from + block, n);
@@ -548,6 +593,39 @@ static uint64_t *sort_keys(uint64_t *key, uint64_t *tmp, int n) {
         tmp = swap;
     }
     return key;
+}
+
+#define MAX_SORT_BITS 14
+/** More keys than this in one bucket are slow to sort by insertion. */
+#define MAX_IN_BUCKET 32
+
+/**
+ * Sorts keys, using `tmp` as space, and returns whichever of the two the
+ * result ends up in. Angles are usually spread quite evenly, so putting them in
+ * about as many buckets as there are keys leaves them nearly sorted.
+ */
+static uint64_t *sort_keys(uint64_t *key, uint64_t *tmp, int n) {
+    static uint32_t next[1 << MAX_SORT_BITS];
+    int bits = imin(32 - __builtin_clz(n), MAX_SORT_BITS), shift = 64 - bits;
+    memset(next, 0, sizeof(*next) << bits);
+    for (int i = 0; i < n; i++) next[key[i] >> shift]++;
+    uint32_t total = 0, most = 0;
+    for (int i = 0; i < 1 << bits; i++) {
+        uint32_t count = next[i];
+        most = count > most ? count : most;
+        next[i] = total;
+        total += count;
+    }
+    if (most > MAX_IN_BUCKET) return merge_sort(key, tmp, n);
+
+    for (int i = 0; i < n; i++) tmp[next[key[i] >> shift]++] = key[i];
+    for (int i = 1; i < n; i++) {
+        uint64_t k = tmp[i];
+        int j = i;
+        for (; j > 0 && tmp[j - 1] > k; j--) tmp[j] = tmp[j - 1];
+        tmp[j] = k;
+    }
+    return tmp;
 }
 
 // line_errors() loads these in pairs.
@@ -717,44 +795,32 @@ static bool best_quad(apriltag_detector_t *td, struct line_fit_pt *lfp, int n,
     return true;
 }
 
+/** The middle of an edge. It's offset so as never to be level with a point. */
+static float centre_x(const struct edge *edge) {
+    return (edge->x0 + edge->x1) * 0.5 + 0.05118;
+}
+static float centre_y(const struct edge *edge) {
+    return (edge->y0 + edge->y1) * 0.5 + -0.028581;
+}
+
+/** Whether an edge is white on the inside, which tells tags' borders apart. */
+static bool is_reversed(const struct edge *edge) {
+    float right = (int)edge->right, down = (int)edge->down;
+    return (int)edge->right_x - centre_x(edge) * right + (int)edge->down_y -
+               centre_y(edge) * down < 0;
+}
+
 /**
  * Fits a quad to an edge, returning whether it could be a tag. Does the same as
- * upstream's fit_quad(), but faster.
+ * upstream's fit_quad(), but faster, for an edge that could_be_tag().
  */
-static bool fast_fit_quad(apriltag_detector_t *td, image_u8_t *im, const struct point *point,
-                          int n, int min_tag_width, bool normal_border,
-                          bool reversed_border, struct scratch *scratch,
-                          struct quad *quad) {
+static bool fast_fit_quad(apriltag_detector_t *td, image_u8_t *im, const struct edge *edge,
+                          const uint32_t *point, int min_tag_width,
+                          struct scratch *scratch, struct quad *quad) {
+    int n = edge->size, i;
     // How many points to fit lines to, either side of each point.
     int ksz = imin(20, n / 12);
-    if (ksz < 2) return false;
-
-    v128_t lo = wasm_v128_load64_splat(point), hi = lo;
-    int i = 0;
-    for (; i + 2 <= n; i += 2) {
-        v128_t v = wasm_v128_load(point + i);
-        lo = wasm_u16x8_min(lo, v);
-        hi = wasm_u16x8_max(hi, v);
-    }
-    if (i < n) {
-        v128_t v = wasm_v128_load64_splat(point + i);
-        lo = wasm_u16x8_min(lo, v);
-        hi = wasm_u16x8_max(hi, v);
-    }
-    lo = wasm_u16x8_min(lo, wasm_i64x2_shuffle(lo, lo, 1, 0));
-    hi = wasm_u16x8_max(hi, wasm_i64x2_shuffle(hi, hi, 1, 0));
-    int xmin = wasm_u16x8_extract_lane(lo, 0), xmax = wasm_u16x8_extract_lane(hi, 0);
-    int ymin = wasm_u16x8_extract_lane(lo, 1), ymax = wasm_u16x8_extract_lane(hi, 1);
-    if ((xmax - xmin) * (ymax - ymin) < min_tag_width) return false;
-
-    // Which side is white tells tags' borders from other edges.
-    float cx = (xmin + xmax) * 0.5 + 0.05118, cy = (ymin + ymax) * 0.5 + -0.028581;
-    float dot = 0;
-    for (i = 0; i < n; i++) {
-        dot += (point[i].x - cx) * point[i].gx + (point[i].y - cy) * point[i].gy;
-    }
-    quad->reversed_border = dot < 0;
-    if (dot < 0 ? !reversed_border : !normal_border) return false;
+    float cx = centre_x(edge), cy = centre_y(edge);
 
     // Sort the points by angle around the centre. As in fit_quad(), compare the
     // quadrant and then the slope, but upstream adds these as floats, which
@@ -764,8 +830,7 @@ static bool fast_fit_quad(apriltag_detector_t *td, image_u8_t *im, const struct 
     const v128_t low_half = wasm_u32x4_splat(0xffff);
     for (i = 0; i < n; i += 4) {
         // This can read past the edge's points, but not past all points.
-        v128_t p = wasm_v128_load(point + i), q = wasm_v128_load(point + i + 2);
-        v128_t xy = wasm_i32x4_shuffle(p, q, 0, 2, 4, 6);
+        v128_t xy = wasm_v128_load(point + i);
         v128_t dx = wasm_f32x4_sub(wasm_f32x4_convert_i32x4(wasm_v128_and(xy, low_half)), vcx);
         v128_t dy = wasm_f32x4_sub(wasm_f32x4_convert_i32x4(wasm_u32x4_shr(xy, 16)), vcy);
         // The centre is never level with a point, so neither of these is zero.
@@ -776,13 +841,14 @@ static bool fast_fit_quad(apriltag_detector_t *td, image_u8_t *im, const struct 
                                        wasm_v128_and(odd, wasm_u32x4_splat(1u << 30)));
         dx = wasm_f32x4_abs(dx);
         dy = wasm_f32x4_abs(dy);
-        v128_t slope = wasm_f32x4_div(wasm_v128_bitselect(dx, dy, odd),
-                                      wasm_v128_bitselect(dy, dx, odd));
-        // Positive floats sort as integers. Halving one leaves its top two
-        // bits clear for the quadrant.
-        slope = wasm_v128_or(wasm_u32x4_shr(slope, 1), quadrant);
-        wasm_v128_store(key + i, wasm_i32x4_shuffle(xy, slope, 0, 4, 1, 5));
-        wasm_v128_store(key + i + 2, wasm_i32x4_shuffle(xy, slope, 2, 6, 3, 7));
+        // How far through the quadrant it is, which increases with the slope
+        // but is more evenly spread. This is always less than 1.
+        v128_t part = wasm_f32x4_div(wasm_v128_bitselect(dx, dy, odd), wasm_f32x4_add(dx, dy));
+        v128_t angle = wasm_v128_or(
+            quadrant, wasm_i32x4_trunc_sat_f32x4(
+                          wasm_f32x4_mul(part, wasm_f32x4_splat((1 << 30) - 64))));
+        wasm_v128_store(key + i, wasm_i32x4_shuffle(xy, angle, 0, 4, 1, 5));
+        wasm_v128_store(key + i + 2, wasm_i32x4_shuffle(xy, angle, 2, 6, 3, 7));
     }
     key = sort_keys(key, scratch->key_tmp, n);
 
@@ -830,40 +896,58 @@ static bool fast_fit_quad(apriltag_detector_t *td, image_u8_t *im, const struct 
            best_quad(td, lfp, n, corner, corners, min_tag_width, quad);
 }
 
-/** Fits quads to the edges that could be the outlines of tags. */
-static zarray_t *fit_edges(apriltag_detector_t *td, image_u8_t *im, struct edges *edges) {
-    // These are the same limits as in fit_quads() and do_quad_task().
-    bool normal_border = false, reversed_border = false;
-    int min_tag_width = 1000000;
+/** Which edges to look for tags in. */
+struct limits {
+    int min_tag_width;
+    uint32_t min_size, max_size;
+    bool normal_border, reversed_border;
+};
+
+static bool could_be_tag(const struct edge *edge, const struct limits *limits) {
+    uint32_t n = edge->size;
+    if (n < limits->min_size || n > limits->max_size) return false;
+    int width = edge->x1 - edge->x0, height = edge->y1 - edge->y0;
+    if (width * height < limits->min_tag_width) return false;
+    // However it's turned, a quad's outline has as many points as its bounding
+    // box's. Allow for some roughness, but not as much as noise and text have.
+    if (n > ROUGHNESS * 2 * (width + height)) return false;
+    return is_reversed(edge) ? limits->reversed_border : limits->normal_border;
+}
+
+/** Finds edges, and fits quads to those that could be the outlines of tags. */
+static zarray_t *find_quads(apriltag_detector_t *td, image_u8_t *im) {
+    // These are the same limits as in fit_quads(), do_quad_task() and fit_quad().
+    struct limits limits = {.min_tag_width = 1000000};
     for (int i = 0; i < zarray_size(td->tag_families); i++) {
         apriltag_family_t *family;
         zarray_get(td->tag_families, i, &family);
-        min_tag_width = imin(min_tag_width, family->width_at_border);
-        normal_border |= !family->reversed_border;
-        reversed_border |= family->reversed_border;
+        limits.min_tag_width = imin(limits.min_tag_width, family->width_at_border);
+        limits.normal_border |= !family->reversed_border;
+        limits.reversed_border |= family->reversed_border;
     }
-    if (td->quad_decimate > 1) min_tag_width /= td->quad_decimate;
-    min_tag_width = imax(min_tag_width, 3);
-    uint32_t min_size = imax(td->qtp.min_cluster_pixels, 1);
-    uint32_t max_size = 2 * (2 * im->width + 2 * im->height);
+    if (td->quad_decimate > 1) limits.min_tag_width /= td->quad_decimate;
+    limits.min_tag_width = imax(limits.min_tag_width, 3);
+    limits.min_size = imax(td->qtp.min_cluster_pixels, 24);
+    limits.max_size = 2 * (2 * im->width + 2 * im->height);
 
-    // Sort the points by edge, dropping edges that are too short or long.
-    uint32_t *next = checked_realloc(NULL, (edges->count + 1) * sizeof(uint32_t));
+    image_u8_t *threshim = fast_threshold(im);
+    uint32_t run_count;
+    size_t span_count;
+    find_components(threshim, &run_count, &span_count);
+    image_u8_destroy(threshim);
+    uint32_t edge_count = find_edges(run_count, span_count);
+
+    // Only find the points of the few edges that are needed.
     uint32_t total = 0, longest = 0;
-    for (uint32_t i = 0; i < edges->count; i++) {
-        uint32_t size = edges->edge[i].size;
-        bool keep = size >= min_size && size <= max_size;
-        next[i] = keep ? total : NONE;
-        if (!keep) continue;
-        total += size;
-        longest = imax(longest, size);
+    for (uint32_t i = 0; i < edge_count; i++) {
+        struct edge *edge = &edges.at[i];
+        edge->start = NONE;
+        if (!could_be_tag(edge, &limits)) continue;
+        edge->start = total;
+        total += edge->size;
+        longest = imax(longest, edge->size);
     }
-    // With room for SIMD to read past the end.
-    struct point *sorted = checked_realloc(NULL, (total + 4) * sizeof(struct point));
-    for (size_t i = 0; i < edges->points; i++) {
-        uint32_t owner = edges->owner[i];
-        if (next[owner] != NONE) sorted[next[owner]++] = edges->point[i];
-    }
+    find_points(run_count, span_count, total);
 
     struct scratch scratch = {
         .key = checked_realloc(NULL, (longest + 4) * sizeof(uint64_t)),
@@ -874,14 +958,13 @@ static zarray_t *fit_edges(apriltag_detector_t *td, image_u8_t *im, struct edges
     };
 
     zarray_t *quads = zarray_create(sizeof(struct quad));
-    for (uint32_t i = 0; i < edges->count; i++) {
-        if (next[i] == NONE) continue;
-        int size = edges->edge[i].size;
-        // `next` is now the end of the edge's points.
-        const struct point *point = sorted + next[i] - size;
-        struct quad quad = {0};
-        if (fast_fit_quad(td, im, point, size, min_tag_width, normal_border,
-                          reversed_border, &scratch, &quad))
+    for (uint32_t i = 0; i < edge_count; i++) {
+        const struct edge *edge = &edges.at[i];
+        if (edge->start == NONE) continue;
+        // `start` is now the end of the edge's points.
+        const uint32_t *point = points.at + edge->start - edge->size;
+        struct quad quad = {.reversed_border = is_reversed(edge)};
+        if (fast_fit_quad(td, im, edge, point, limits.min_tag_width, &scratch, &quad))
             zarray_add(quads, &quad);
     }
 
@@ -890,25 +973,11 @@ static zarray_t *fit_edges(apriltag_detector_t *td, image_u8_t *im, struct edges
     free(scratch.lfp);
     free(scratch.err);
     free(scratch.smooth);
-    free(sorted);
-    free(next);
     return quads;
 }
 
 zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im) {
     // Points' coordinates are in half pixels, and must fit in 16 bits.
     assert(im->width < 32768 && im->height < 32768);
-    image_u8_t *threshim = fast_threshold(td, im);
-    struct runs runs = find_components(threshim);
-    struct edges *edges = find_edges(threshim, &runs);
-    image_u8_destroy(threshim);
-    free(runs.run);
-    free(runs.row);
-
-    zarray_t *quads = fit_edges(td, im, edges);
-    free(edges->edge);
-    free(edges->point);
-    free(edges->owner);
-    free(edges);
-    return quads;
+    return find_quads(td, im);
 }
